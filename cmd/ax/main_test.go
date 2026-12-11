@@ -25,6 +25,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -522,6 +523,125 @@ func TestRunGetListsEveryPage(t *testing.T) {
 				t.Fatalf("expected header and %d resources, got %d rows", count, len(rows))
 			}
 		})
+	}
+}
+
+// TestRunGetLimit checks that `ax get <kind> --limit N` shows at most N rows,
+// whether N falls inside a page, spans pages, or exceeds the total.
+func TestRunGetLimit(t *testing.T) {
+	const atespace, count = "test-space", 120
+	s := memory.NewStore()
+	for i := range count {
+		meta := &v1alpha1.ObjectMeta{Name: fmt.Sprintf("r%03d", i), Atespace: atespace}
+		if err := s.SaveTask(context.Background(), &v1alpha1.Task{Metadata: meta}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SaveWorkspace(context.Background(), &v1alpha1.Workspace{Metadata: meta}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SaveGateway(context.Background(), &v1alpha1.Gateway{Metadata: meta}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SaveModel(context.Background(), &v1alpha1.Model{Metadata: meta}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := server.NewServer(s, newTestTaskManager(substratetest.NewServer(t))).GRPCServer()
+	t.Cleanup(srv.Stop)
+	go func() { _ = srv.Serve(listener) }()
+
+	run := func(t *testing.T, args ...string) (string, error) {
+		t.Helper()
+		// runGet writes to os.Stdout, so callers must remain sequential.
+		output, err := os.CreateTemp(t.TempDir(), "stdout")
+		if err != nil {
+			t.Fatal(err)
+		}
+		stdout := os.Stdout
+		os.Stdout = output
+		defer func() {
+			os.Stdout = stdout
+			_ = output.Close()
+		}()
+		runErr := runGet(listener.Addr().String(), atespace, args)
+		data, err := os.ReadFile(output.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data), runErr
+	}
+
+	cases := []struct {
+		name string
+		args []string
+		rows int
+	}{
+		{"smaller than a page", []string{"--limit", "5"}, 5},
+		{"equals-form", []string{"--limit=7"}, 7},
+		{"spans pages", []string{"--limit", "75"}, 75},
+		{"larger than total", []string{"--limit", "500"}, count},
+		{"no limit", nil, count},
+	}
+	for _, resource := range []string{"tasks", "workspaces", "gateways", "models"} {
+		for _, tc := range cases {
+			t.Run(resource+"/"+tc.name, func(t *testing.T) {
+				out, err := run(t, append([]string{resource}, tc.args...)...)
+				if err != nil {
+					t.Fatal(err)
+				}
+				rows := strings.Split(strings.TrimSpace(out), "\n")
+				if len(rows) != tc.rows+1 {
+					t.Fatalf("expected header and %d rows, got %d rows", tc.rows, len(rows))
+				}
+				// The first rows in name order are shown.
+				if first := strings.Fields(rows[1])[0]; first != "r000" {
+					t.Fatalf("expected first row r000, got %q", first)
+				}
+			})
+		}
+	}
+
+	for _, limit := range []string{"0", "-1", "abc", ""} {
+		t.Run("invalid limit "+limit, func(t *testing.T) {
+			_, err := run(t, "tasks", "--limit", limit)
+			if err == nil || !strings.Contains(err.Error(), "--limit") {
+				t.Fatalf("expected a --limit error, got %v", err)
+			}
+		})
+	}
+	t.Run("missing limit value", func(t *testing.T) {
+		if _, err := run(t, "tasks", "--limit"); err == nil || !strings.Contains(err.Error(), "requires a value") {
+			t.Fatalf("expected a missing value error, got %v", err)
+		}
+	})
+	t.Run("limit with a named get", func(t *testing.T) {
+		if _, err := run(t, "task", "r000", "--limit", "1"); err == nil || !strings.Contains(err.Error(), "only when listing") {
+			t.Fatalf("expected a list-only error, got %v", err)
+		}
+	})
+}
+
+// TestListAllLimit checks the page sizes listAll requests under a limit.
+func TestListAllLimit(t *testing.T) {
+	var sizes []int32
+	list := func(token string, size int32) ([]int, string, error) {
+		sizes = append(sizes, size)
+		return []int{1, 2}, "more", nil // Pages shorter than requested.
+	}
+	got, err := listAll(5, list)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 5 {
+		t.Fatalf("expected 5 rows, got %d", len(got))
+	}
+	if want := []int32{5, 3, 1}; !slices.Equal(sizes, want) {
+		t.Fatalf("expected page sizes %v, got %v", want, sizes)
 	}
 }
 

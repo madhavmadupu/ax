@@ -20,11 +20,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
 	"os/signal"
 	"sort"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -250,7 +252,7 @@ Usage:
 
 Available Commands:
   apply -f <file|url>     Apply resources (tasks, workspaces, gateways, models) from a file, URL, or stdin
-  get tasks               List tasks
+  get tasks               List tasks (--limit N shows at most N; also for workspaces, gateways, models)
   get task <name>         Get a specific task
   get workspaces          List workspaces
   get workspace <name>    Get a specific workspace
@@ -470,16 +472,25 @@ func applyOutcome(lookupErr error, existingSpec, newSpec proto.Message) (string,
 	return "configured", nil
 }
 
-// listAll returns every resource of a list, following next page tokens until
-// the last page.
-func listAll[T any](list func(pageToken string) (page []T, nextPageToken string, err error)) ([]T, error) {
+// listAll returns the resources of a list, following next page tokens until
+// the last page. A positive limit caps the result: each request asks for no
+// more rows than are still needed, and listing stops once limit rows are
+// collected. A limit of 0 returns every resource.
+func listAll[T any](limit int, list func(pageToken string, pageSize int32) (page []T, nextPageToken string, err error)) ([]T, error) {
 	var all []T
 	for pageToken := ""; ; {
-		page, next, err := list(pageToken)
+		var pageSize int32 // 0 lets the server choose.
+		if limit > 0 {
+			pageSize = int32(min(limit-len(all), math.MaxInt32))
+		}
+		page, next, err := list(pageToken, pageSize)
 		if err != nil {
 			return nil, err
 		}
 		all = append(all, page...)
+		if limit > 0 && len(all) >= limit {
+			return all[:limit], nil
+		}
 		if next == "" {
 			return all, nil
 		}
@@ -487,12 +498,46 @@ func listAll[T any](list func(pageToken string) (page []T, nextPageToken string,
 	}
 }
 
+// parseGetArgs extracts the --limit flag from the arguments of `ax get`. The
+// returned limit is 0 when the flag is absent, meaning no limit.
+func parseGetArgs(args []string) (rest []string, limit int, err error) {
+	for i := 0; i < len(args); i++ {
+		var value string
+		switch arg := args[i]; {
+		case arg == "--limit":
+			if i+1 >= len(args) {
+				return nil, 0, fmt.Errorf("--limit requires a value")
+			}
+			i++
+			value = args[i]
+		case strings.HasPrefix(arg, "--limit="):
+			value = strings.TrimPrefix(arg, "--limit=")
+		default:
+			rest = append(rest, arg)
+			continue
+		}
+		n, convErr := strconv.Atoi(value)
+		if convErr != nil || n < 1 {
+			return nil, 0, fmt.Errorf("invalid --limit %q: must be a positive integer", value)
+		}
+		limit = n
+	}
+	return rest, limit, nil
+}
+
 func runGet(serverURL, atespace string, args []string) error {
+	args, limit, err := parseGetArgs(args)
+	if err != nil {
+		return err
+	}
 	if len(args) == 0 {
 		return fmt.Errorf("specify resource to get (e.g. 'ax get tasks' or 'ax get task <name>')")
 	}
 
 	resource := strings.ToLower(args[0])
+	if limit > 0 && len(args) > 1 {
+		return fmt.Errorf("--limit applies only when listing resources, not to 'ax get %s %s'", args[0], args[1])
+	}
 
 	client, conn, err := getAXClient(serverURL)
 	if err != nil {
@@ -504,8 +549,8 @@ func runGet(serverURL, atespace string, args []string) error {
 	defer cancel()
 
 	if (resource == "tasks" || resource == "task") && len(args) == 1 {
-		tasks, err := listAll(func(pageToken string) ([]*v1alpha1.Task, string, error) {
-			resp, err := client.ListTasks(ctx, &v1alpha1.ListTasksRequest{Atespace: atespace, PageToken: pageToken})
+		tasks, err := listAll(limit, func(pageToken string, pageSize int32) ([]*v1alpha1.Task, string, error) {
+			resp, err := client.ListTasks(ctx, &v1alpha1.ListTasksRequest{Atespace: atespace, PageSize: pageSize, PageToken: pageToken})
 			return resp.GetTasks(), resp.GetNextPageToken(), err
 		})
 		if err != nil {
@@ -531,8 +576,8 @@ func runGet(serverURL, atespace string, args []string) error {
 	}
 
 	if (resource == "workspaces" || resource == "workspace") && len(args) == 1 {
-		workspaces, err := listAll(func(pageToken string) ([]*v1alpha1.Workspace, string, error) {
-			resp, err := client.ListWorkspaces(ctx, &v1alpha1.ListWorkspacesRequest{Atespace: atespace, PageToken: pageToken})
+		workspaces, err := listAll(limit, func(pageToken string, pageSize int32) ([]*v1alpha1.Workspace, string, error) {
+			resp, err := client.ListWorkspaces(ctx, &v1alpha1.ListWorkspacesRequest{Atespace: atespace, PageSize: pageSize, PageToken: pageToken})
 			return resp.GetWorkspaces(), resp.GetNextPageToken(), err
 		})
 		if err != nil {
@@ -558,8 +603,8 @@ func runGet(serverURL, atespace string, args []string) error {
 	}
 
 	if (resource == "gateways" || resource == "gateway") && len(args) == 1 {
-		gateways, err := listAll(func(pageToken string) ([]*v1alpha1.Gateway, string, error) {
-			resp, err := client.ListGateways(ctx, &v1alpha1.ListGatewaysRequest{Atespace: atespace, PageToken: pageToken})
+		gateways, err := listAll(limit, func(pageToken string, pageSize int32) ([]*v1alpha1.Gateway, string, error) {
+			resp, err := client.ListGateways(ctx, &v1alpha1.ListGatewaysRequest{Atespace: atespace, PageSize: pageSize, PageToken: pageToken})
 			return resp.GetGateways(), resp.GetNextPageToken(), err
 		})
 		if err != nil {
@@ -599,8 +644,8 @@ func runGet(serverURL, atespace string, args []string) error {
 	}
 
 	if (resource == "models" || resource == "model") && len(args) == 1 {
-		models, err := listAll(func(pageToken string) ([]*v1alpha1.Model, string, error) {
-			resp, err := client.ListModels(ctx, &v1alpha1.ListModelsRequest{Atespace: atespace, PageToken: pageToken})
+		models, err := listAll(limit, func(pageToken string, pageSize int32) ([]*v1alpha1.Model, string, error) {
+			resp, err := client.ListModels(ctx, &v1alpha1.ListModelsRequest{Atespace: atespace, PageSize: pageSize, PageToken: pageToken})
 			return resp.GetModels(), resp.GetNextPageToken(), err
 		})
 		if err != nil {
