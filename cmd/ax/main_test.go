@@ -732,6 +732,34 @@ func TestParseSSHArgs(t *testing.T) {
 	}
 }
 
+func TestParsePrefixFlag(t *testing.T) {
+	tests := []struct {
+		name       string
+		args       []string
+		wantPrefix string
+		wantRest   []string
+		wantErr    bool
+	}{
+		{name: "no flag", args: []string{"tasks"}, wantRest: []string{"tasks"}},
+		{name: "separate value", args: []string{"tasks", "--prefix", "coord-"}, wantPrefix: "coord-", wantRest: []string{"tasks"}},
+		{name: "equals form", args: []string{"--prefix=coord-", "tasks"}, wantPrefix: "coord-", wantRest: []string{"tasks"}},
+		{name: "flag before resource", args: []string{"--prefix", "coord-", "tasks"}, wantPrefix: "coord-", wantRest: []string{"tasks"}},
+		{name: "missing value", args: []string{"tasks", "--prefix"}, wantErr: true},
+		{name: "other args untouched", args: []string{"task", "coord-a"}, wantRest: []string{"task", "coord-a"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			prefix, rest, err := parsePrefixFlag(tt.args)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("parsePrefixFlag(%q) error = %v, wantErr %v", tt.args, err, tt.wantErr)
+			}
+			if prefix != tt.wantPrefix || !reflect.DeepEqual(rest, tt.wantRest) {
+				t.Errorf("parsePrefixFlag(%q) = (%q, %q), want (%q, %q)", tt.args, prefix, rest, tt.wantPrefix, tt.wantRest)
+			}
+		})
+	}
+}
+
 func TestParseGlobalArgsNamespacePrecedence(t *testing.T) {
 	tests := []struct {
 		name string

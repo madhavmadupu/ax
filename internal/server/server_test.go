@@ -385,6 +385,57 @@ func TestServer_ListPagination(t *testing.T) {
 	}
 }
 
+// TestServer_ListTasksPrefixFilter checks that a prefix filters tasks
+// server-side before pagination, and that page tokens are bound to the
+// prefix they were issued with.
+func TestServer_ListTasksPrefixFilter(t *testing.T) {
+	st := memory.NewStore()
+	srv := server.NewServer(st, newTestTaskManager(substratetest.NewServer(t)))
+	ctx := context.Background()
+
+	for _, name := range []string{"coord-a", "coord-b", "other-a", "coord-c"} {
+		if err := st.SaveTask(ctx, &v1alpha1.Task{Metadata: &v1alpha1.ObjectMeta{Name: name, Atespace: "default"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Page through the filtered list one task at a time.
+	first, err := srv.ListTasks(ctx, &v1alpha1.ListTasksRequest{Atespace: "default", Prefix: "coord-", PageSize: 1})
+	if err != nil || !slices.Equal(resourceNames(first.GetTasks()), []string{"coord-a"}) || first.GetNextPageToken() == "" {
+		t.Fatalf("first filtered page = (%v, %q, %v), want [coord-a] and a next page token", resourceNames(first.GetTasks()), first.GetNextPageToken(), err)
+	}
+	second, err := srv.ListTasks(ctx, &v1alpha1.ListTasksRequest{Atespace: "default", Prefix: "coord-", PageSize: 1, PageToken: first.GetNextPageToken()})
+	if err != nil || !slices.Equal(resourceNames(second.GetTasks()), []string{"coord-b"}) || second.GetNextPageToken() == "" {
+		t.Fatalf("second filtered page = (%v, %q, %v), want [coord-b] and a next page token", resourceNames(second.GetTasks()), second.GetNextPageToken(), err)
+	}
+	last, err := srv.ListTasks(ctx, &v1alpha1.ListTasksRequest{Atespace: "default", Prefix: "coord-", PageSize: 1, PageToken: second.GetNextPageToken()})
+	if err != nil || !slices.Equal(resourceNames(last.GetTasks()), []string{"coord-c"}) || last.GetNextPageToken() != "" {
+		t.Fatalf("last filtered page = (%v, %q, %v), want [coord-c] and no next page token", resourceNames(last.GetTasks()), last.GetNextPageToken(), err)
+	}
+
+	// A token issued for one prefix cannot page a different prefix, or
+	// an unfiltered listing.
+	for _, prefix := range []string{"other-", ""} {
+		if _, err := srv.ListTasks(ctx, &v1alpha1.ListTasksRequest{Atespace: "default", Prefix: prefix, PageToken: first.GetNextPageToken()}); status.Code(err) != codes.InvalidArgument {
+			t.Fatalf("reusing a coord- token with prefix %q: err = %v, want InvalidArgument", prefix, err)
+		}
+	}
+	// A token issued without a prefix cannot page a filtered listing.
+	unfiltered, err := srv.ListTasks(ctx, &v1alpha1.ListTasksRequest{Atespace: "default", PageSize: 1})
+	if err != nil || unfiltered.GetNextPageToken() == "" {
+		t.Fatalf("unfiltered first page: err = %v, token = %q", err, unfiltered.GetNextPageToken())
+	}
+	if _, err := srv.ListTasks(ctx, &v1alpha1.ListTasksRequest{Atespace: "default", Prefix: "coord-", PageToken: unfiltered.GetNextPageToken()}); status.Code(err) != codes.InvalidArgument {
+		t.Fatalf("reusing an unfiltered token with prefix coord-: err = %v, want InvalidArgument", err)
+	}
+
+	// A prefix matching nothing returns an empty page.
+	empty, err := srv.ListTasks(ctx, &v1alpha1.ListTasksRequest{Atespace: "default", Prefix: "zzz"})
+	if err != nil || len(empty.GetTasks()) != 0 || empty.GetNextPageToken() != "" {
+		t.Fatalf("prefix zzz = (%v, %q, %v), want empty and no next page token", resourceNames(empty.GetTasks()), empty.GetNextPageToken(), err)
+	}
+}
+
 // resourceNames returns the names of resources, in order.
 func resourceNames[T interface{ GetMetadata() *v1alpha1.ObjectMeta }](resources []T) []string {
 	var names []string
@@ -580,7 +631,7 @@ type failListTasksStore struct {
 	err error
 }
 
-func (f *failListTasksStore) ListTasks(context.Context, string, int64, int64) ([]*v1alpha1.Task, error) {
+func (f *failListTasksStore) ListTasks(context.Context, string, string, int64, int64) ([]*v1alpha1.Task, error) {
 	return nil, f.err
 }
 
@@ -1801,9 +1852,9 @@ type spyIndexStore struct {
 	indexLimits    []int64
 }
 
-func (s *spyIndexStore) ListTasks(ctx context.Context, atespace string, limit, offset int64) ([]*v1alpha1.Task, error) {
+func (s *spyIndexStore) ListTasks(ctx context.Context, atespace, prefix string, limit, offset int64) ([]*v1alpha1.Task, error) {
 	s.listTasksCalls++
-	return s.Store.ListTasks(ctx, atespace, limit, offset)
+	return s.Store.ListTasks(ctx, atespace, prefix, limit, offset)
 }
 
 func (s *spyIndexStore) ListTaskNamesByWorkspace(ctx context.Context, atespace, workspace string, limit int64) ([]string, error) {

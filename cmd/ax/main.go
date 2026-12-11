@@ -488,6 +488,10 @@ func listAll[T any](list func(pageToken string) (page []T, nextPageToken string,
 }
 
 func runGet(serverURL, atespace string, args []string) error {
+	prefix, args, err := parsePrefixFlag(args)
+	if err != nil {
+		return err
+	}
 	if len(args) == 0 {
 		return fmt.Errorf("specify resource to get (e.g. 'ax get tasks' or 'ax get task <name>')")
 	}
@@ -505,7 +509,7 @@ func runGet(serverURL, atespace string, args []string) error {
 
 	if (resource == "tasks" || resource == "task") && len(args) == 1 {
 		tasks, err := listAll(func(pageToken string) ([]*v1alpha1.Task, string, error) {
-			resp, err := client.ListTasks(ctx, &v1alpha1.ListTasksRequest{Atespace: atespace, PageToken: pageToken})
+			resp, err := client.ListTasks(ctx, &v1alpha1.ListTasksRequest{Atespace: atespace, Prefix: prefix, PageToken: pageToken})
 			return resp.GetTasks(), resp.GetNextPageToken(), err
 		})
 		if err != nil {
@@ -1137,6 +1141,30 @@ func parseSSHArgs(args []string) (taskName string, command []string, help bool, 
 		command = []string{"/bin/sh"}
 	}
 	return taskName, command, false, nil
+}
+
+// parsePrefixFlag extracts a --prefix flag for `ax get tasks`, in either
+// `--prefix value` or `--prefix=value` form, wherever it appears in args.
+// The flag is removed from the returned args; any other argument is left
+// untouched.
+func parsePrefixFlag(args []string) (prefix string, rest []string, err error) {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--prefix" {
+			if i+1 >= len(args) {
+				return "", nil, fmt.Errorf("--prefix requires a value")
+			}
+			prefix = args[i+1]
+			i++
+			continue
+		}
+		if v, ok := strings.CutPrefix(arg, "--prefix="); ok {
+			prefix = v
+			continue
+		}
+		rest = append(rest, arg)
+	}
+	return prefix, rest, nil
 }
 
 func runSSH(serverURL, atespace, kubeContext, axNamespace string, args []string) error {

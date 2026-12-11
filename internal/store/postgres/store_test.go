@@ -115,7 +115,7 @@ func TestListNewestFirst(t *testing.T) {
 
 	check := func(atespace string, limit, offset int64, want ...string) {
 		t.Helper()
-		tasks, err := s.ListTasks(ctx, atespace, limit, offset)
+		tasks, err := s.ListTasks(ctx, atespace, "", limit, offset)
 		if err != nil {
 			t.Fatalf("ListTasks(%q, %d, %d): %v", atespace, limit, offset, err)
 		}
@@ -131,6 +131,27 @@ func TestListNewestFirst(t *testing.T) {
 	check("*", 10, 0, "b/b1", "a/a3", "a/a2", "a/a1")
 	check("*", 2, 2, "a/a2", "a/a1")
 	check("a", 1, 1, "a/a2")
+
+	// A name prefix filters before limit/offset apply.
+	prefixCheck := func(atespace, prefix string, limit, offset int64, want ...string) {
+		t.Helper()
+		tasks, err := s.ListTasks(ctx, atespace, prefix, limit, offset)
+		if err != nil {
+			t.Fatalf("ListTasks(%q, prefix=%q, %d, %d): %v", atespace, prefix, limit, offset, err)
+		}
+		var got []string
+		for _, task := range tasks {
+			got = append(got, task.GetMetadata().GetAtespace()+"/"+task.GetMetadata().GetName())
+		}
+		if fmt.Sprint(got) != fmt.Sprint(want) {
+			t.Errorf("ListTasks(%q, prefix=%q, %d, %d) = %v, want %v", atespace, prefix, limit, offset, got, want)
+		}
+	}
+	prefixCheck("a", "a", 10, 0, "a/a3", "a/a2", "a/a1")
+	prefixCheck("a", "a2", 10, 0, "a/a2")
+	prefixCheck("a", "a", 1, 1, "a/a2")
+	prefixCheck("a", "b", 10, 0)
+	prefixCheck("*", "b", 10, 0, "b/b1")
 
 	for _, w := range []string{"w1", "w2"} {
 		if err := s.SaveWorkspace(ctx, &v1alpha1.Workspace{Metadata: &v1alpha1.ObjectMeta{Name: w}}); err != nil {

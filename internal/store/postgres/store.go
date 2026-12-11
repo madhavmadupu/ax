@@ -24,6 +24,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/google/ax/internal/lock"
@@ -157,13 +158,22 @@ func (s *Store) get(ctx context.Context, t table, atespace, name string, m proto
 
 // list returns resources of one kind, most recently saved first, in atespace
 // or across all atespaces when atespace is "" or "*". A limit <= 0 means no
-// limit. Records that no longer parse are skipped and logged.
-func list[T proto.Message](ctx context.Context, s *Store, t table, atespace string, limit, offset int64, newT func() T) ([]T, error) {
+// limit. When namePrefix is non-empty, only resources whose name starts with
+// it are returned. Records that no longer parse are skipped and logged.
+func list[T proto.Message](ctx context.Context, s *Store, t table, atespace, namePrefix string, limit, offset int64, newT func() T) ([]T, error) {
 	query := `SELECT data FROM ` + string(t)
 	args := []any{}
+	var conditions []string
 	if atespace != "" && atespace != "*" {
-		query += ` WHERE atespace = $1`
 		args = append(args, atespace)
+		conditions = append(conditions, fmt.Sprintf(`atespace = $%d`, len(args)))
+	}
+	if namePrefix != "" {
+		args = append(args, namePrefix)
+		conditions = append(conditions, fmt.Sprintf(`starts_with(name, $%d)`, len(args)))
+	}
+	if len(conditions) > 0 {
+		query += ` WHERE ` + strings.Join(conditions, " AND ")
 	}
 	query += ` ORDER BY saved_at DESC, atespace, name`
 	if limit > 0 {
@@ -238,12 +248,13 @@ func (s *Store) GetTask(ctx context.Context, atespace, name string) (*v1alpha1.T
 }
 
 // ListTasks lists tasks ordered by most recently created first. A limit <= 0
-// defaults to 50.
-func (s *Store) ListTasks(ctx context.Context, atespace string, limit, offset int64) ([]*v1alpha1.Task, error) {
+// defaults to 50. When prefix is non-empty, only tasks whose name starts
+// with it are returned, and limit/offset apply to the matching tasks.
+func (s *Store) ListTasks(ctx context.Context, atespace, prefix string, limit, offset int64) ([]*v1alpha1.Task, error) {
 	if limit <= 0 {
 		limit = defaultPageLimit
 	}
-	return list(ctx, s, tasksTable, atespace, limit, offset, func() *v1alpha1.Task { return &v1alpha1.Task{} })
+	return list(ctx, s, tasksTable, atespace, prefix, limit, offset, func() *v1alpha1.Task { return &v1alpha1.Task{} })
 }
 
 // ListTaskNamesByWorkspace returns the names of tasks in atespace binding
@@ -352,7 +363,7 @@ func (s *Store) ListWorkspaces(ctx context.Context, atespace string, limit, offs
 	if limit <= 0 {
 		limit = defaultPageLimit
 	}
-	return list(ctx, s, workspacesTable, atespace, limit, offset, func() *v1alpha1.Workspace { return &v1alpha1.Workspace{} })
+	return list(ctx, s, workspacesTable, atespace, "", limit, offset, func() *v1alpha1.Workspace { return &v1alpha1.Workspace{} })
 }
 
 // UpdateWorkspaceStatus replaces only the status of a workspace without
@@ -422,7 +433,7 @@ func (s *Store) GetGateway(ctx context.Context, atespace, name string) (*v1alpha
 // ListGateways lists gateways in an atespace, or across all atespaces when
 // atespace is "" or "*", most recently saved first.
 func (s *Store) ListGateways(ctx context.Context, atespace string) ([]*v1alpha1.Gateway, error) {
-	return list(ctx, s, gatewaysTable, atespace, 0, 0, func() *v1alpha1.Gateway { return &v1alpha1.Gateway{} })
+	return list(ctx, s, gatewaysTable, atespace, "", 0, 0, func() *v1alpha1.Gateway { return &v1alpha1.Gateway{} })
 }
 
 // DeleteGateway removes a gateway. Deleting a missing gateway is not an error.
@@ -462,7 +473,7 @@ func (s *Store) GetModel(ctx context.Context, atespace, name string) (*v1alpha1.
 // ListModels lists models in an atespace, or across all atespaces when
 // atespace is "" or "*", most recently saved first.
 func (s *Store) ListModels(ctx context.Context, atespace string) ([]*v1alpha1.Model, error) {
-	return list(ctx, s, modelsTable, atespace, 0, 0, func() *v1alpha1.Model { return &v1alpha1.Model{} })
+	return list(ctx, s, modelsTable, atespace, "", 0, 0, func() *v1alpha1.Model { return &v1alpha1.Model{} })
 }
 
 // DeleteModel removes a model. It returns store.ErrNotFound if the model

@@ -51,7 +51,7 @@ func (s *Server) ListWorkspaces(ctx context.Context, req *v1alpha1.ListWorkspace
 		return nil, status.Error(codes.InvalidArgument, errs.ToAggregate().Error())
 	}
 	atespace := req.GetAtespace()
-	offset, size, err := pageStart(atespace, req.GetPageSize(), req.GetPageToken())
+	offset, size, err := pageStart(atespace, req.GetPageSize(), req.GetPageToken(), "")
 	if err != nil {
 		return nil, err
 	}
@@ -60,7 +60,7 @@ func (s *Server) ListWorkspaces(ctx context.Context, req *v1alpha1.ListWorkspace
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "listing workspaces: %v", err)
 	}
-	workspaces, next := pageOf(workspaces, atespace, offset, size)
+	workspaces, next := pageOf(workspaces, atespace, offset, size, "")
 	return &v1alpha1.ListWorkspacesResponse{Workspaces: workspaces, NextPageToken: next}, nil
 }
 

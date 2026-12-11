@@ -66,7 +66,7 @@ func TestListPagination(t *testing.T) {
 	if err != nil || !slices.Equal(wsNames(allWS), []string{"ws-a", "ws-b", "ws-c"}) {
 		t.Fatalf("ListWorkspaces(limit=0, offset=-5) = %v, %v; want [ws-a ws-b ws-c]", wsNames(allWS), err)
 	}
-	allTasks, err := s.ListTasks(ctx, "default", 0, -1)
+	allTasks, err := s.ListTasks(ctx, "default", "", 0, -1)
 	if err != nil || !slices.Equal(taskNames(allTasks), []string{"task-a", "task-b", "task-c"}) {
 		t.Fatalf("ListTasks(limit=0, offset=-1) = %v, %v; want [task-a task-b task-c]", taskNames(allTasks), err)
 	}
@@ -81,9 +81,53 @@ func TestListPagination(t *testing.T) {
 	if err != nil || !slices.Equal(wsNames(maxWS), []string{"ws-b", "ws-c"}) {
 		t.Fatalf("ListWorkspaces(limit=MaxInt64, offset=1) = %v, %v; want [ws-b ws-c]", wsNames(maxWS), err)
 	}
-	maxTasks, err := s.ListTasks(ctx, "default", math.MaxInt64, 1)
+	maxTasks, err := s.ListTasks(ctx, "default", "", math.MaxInt64, 1)
 	if err != nil || !slices.Equal(taskNames(maxTasks), []string{"task-b", "task-c"}) {
 		t.Fatalf("ListTasks(limit=MaxInt64, offset=1) = %v, %v; want [task-b task-c]", taskNames(maxTasks), err)
+	}
+}
+
+func TestListTasksPrefixFilter(t *testing.T) {
+	ctx := t.Context()
+	s := memory.NewStore()
+	for _, name := range []string{"coord-a", "coord-b", "other-a", "coord-c"} {
+		if err := s.SaveTask(ctx, &v1alpha1.Task{
+			Metadata: &v1alpha1.ObjectMeta{Name: name, Atespace: "default"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	taskNames := func(items []*v1alpha1.Task) []string {
+		var out []string
+		for _, task := range items {
+			out = append(out, task.GetMetadata().GetName())
+		}
+		return out
+	}
+
+	// The prefix filter applies before pagination, so a page of the
+	// filtered list contains only matching tasks.
+	page, err := s.ListTasks(ctx, "default", "coord-", 2, 0)
+	if err != nil || !slices.Equal(taskNames(page), []string{"coord-a", "coord-b"}) {
+		t.Fatalf("ListTasks(prefix=coord-, limit=2, offset=0) = %v, %v; want [coord-a coord-b]", taskNames(page), err)
+	}
+	page, err = s.ListTasks(ctx, "default", "coord-", 2, 2)
+	if err != nil || !slices.Equal(taskNames(page), []string{"coord-c"}) {
+		t.Fatalf("ListTasks(prefix=coord-, limit=2, offset=2) = %v, %v; want [coord-c]", taskNames(page), err)
+	}
+	page, err = s.ListTasks(ctx, "default", "coord-a", 0, 0)
+	if err != nil || !slices.Equal(taskNames(page), []string{"coord-a"}) {
+		t.Fatalf("ListTasks(prefix=coord-a) = %v, %v; want [coord-a]", taskNames(page), err)
+	}
+	page, err = s.ListTasks(ctx, "default", "zzz", 0, 0)
+	if err != nil || len(page) != 0 {
+		t.Fatalf("ListTasks(prefix=zzz) = %v, %v; want empty", taskNames(page), err)
+	}
+	// An empty prefix is unchanged: every task is returned.
+	page, err = s.ListTasks(ctx, "default", "", 0, 0)
+	if err != nil || !slices.Equal(taskNames(page), []string{"coord-a", "coord-b", "coord-c", "other-a"}) {
+		t.Fatalf("ListTasks(prefix=) = %v, %v; want all four tasks", taskNames(page), err)
 	}
 }
 

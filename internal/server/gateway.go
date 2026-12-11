@@ -46,7 +46,7 @@ func (s *Server) ListGateways(ctx context.Context, req *v1alpha1.ListGatewaysReq
 		return nil, status.Error(codes.InvalidArgument, errs.ToAggregate().Error())
 	}
 	atespace := req.GetAtespace()
-	offset, size, err := pageStart(atespace, req.GetPageSize(), req.GetPageToken())
+	offset, size, err := pageStart(atespace, req.GetPageSize(), req.GetPageToken(), "")
 	if err != nil {
 		return nil, err
 	}
@@ -55,7 +55,7 @@ func (s *Server) ListGateways(ctx context.Context, req *v1alpha1.ListGatewaysReq
 		return nil, status.Errorf(codes.Internal, "listing gateways: %v", err)
 	}
 	// The store returns every gateway; the page starts at offset.
-	gateways, next := pageOf(gateways[min(offset, int64(len(gateways))):], atespace, offset, size)
+	gateways, next := pageOf(gateways[min(offset, int64(len(gateways))):], atespace, offset, size, "")
 	return &v1alpha1.ListGatewaysResponse{Gateways: gateways, NextPageToken: next}, nil
 }
 

@@ -20,6 +20,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 	"sync"
 
 	"github.com/google/ax/internal/store"
@@ -151,14 +152,16 @@ func (s *MemoryStore) GetTask(ctx context.Context, atespace, name string) (*v1al
 	return clone(t), nil
 }
 
-func (s *MemoryStore) ListTasks(ctx context.Context, atespace string, limit, offset int64) ([]*v1alpha1.Task, error) {
+func (s *MemoryStore) ListTasks(ctx context.Context, atespace, prefix string, limit, offset int64) ([]*v1alpha1.Task, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
 	var result []*v1alpha1.Task
 	for _, t := range s.tasks {
 		if atespace == "" || atespace == "*" || t.Metadata.Atespace == atespace {
-			result = append(result, clone(t))
+			if prefix == "" || strings.HasPrefix(t.Metadata.Name, prefix) {
+				result = append(result, clone(t))
+			}
 		}
 	}
 	sortByKey(result)

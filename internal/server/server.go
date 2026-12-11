@@ -146,16 +146,16 @@ func (s *Server) ListTasks(ctx context.Context, req *v1alpha1.ListTasksRequest) 
 		return nil, status.Error(codes.InvalidArgument, errs.ToAggregate().Error())
 	}
 	atespace := req.GetAtespace()
-	offset, size, err := pageStart(atespace, req.GetPageSize(), req.GetPageToken())
+	offset, size, err := pageStart(atespace, req.GetPageSize(), req.GetPageToken(), req.GetPrefix())
 	if err != nil {
 		return nil, err
 	}
 	// One task more than the page shows whether another page follows.
-	tasks, err := s.listTasks(ctx, atespace, size+1, offset)
+	tasks, err := s.listTasks(ctx, atespace, req.GetPrefix(), size+1, offset)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "listing tasks: %v", err)
 	}
-	tasks, next := pageOf(tasks, atespace, offset, size)
+	tasks, next := pageOf(tasks, atespace, offset, size, req.GetPrefix())
 	return &v1alpha1.ListTasksResponse{Tasks: tasks, NextPageToken: next}, nil
 }
 
@@ -491,9 +491,10 @@ func (s *Server) getTask(ctx context.Context, atespace, name string) (*v1alpha1.
 }
 
 // listTasks returns a page of tasks with their Substrate-owned status filled
-// in, using one ListActors call per atespace.
-func (s *Server) listTasks(ctx context.Context, atespace string, limit, offset int64) ([]*v1alpha1.Task, error) {
-	tasks, err := s.store.ListTasks(ctx, atespace, limit, offset)
+// in, using one ListActors call per atespace. When prefix is non-empty, only
+// tasks whose name starts with it are listed.
+func (s *Server) listTasks(ctx context.Context, atespace, prefix string, limit, offset int64) ([]*v1alpha1.Task, error) {
+	tasks, err := s.store.ListTasks(ctx, atespace, prefix, limit, offset)
 	if err != nil {
 		return tasks, err
 	}
@@ -763,7 +764,7 @@ func (s *Server) ListModels(ctx context.Context, req *v1alpha1.ListModelsRequest
 		return nil, status.Error(codes.InvalidArgument, errs.ToAggregate().Error())
 	}
 	atespace := req.GetAtespace()
-	offset, size, err := pageStart(atespace, req.GetPageSize(), req.GetPageToken())
+	offset, size, err := pageStart(atespace, req.GetPageSize(), req.GetPageToken(), "")
 	if err != nil {
 		return nil, err
 	}
@@ -772,7 +773,7 @@ func (s *Server) ListModels(ctx context.Context, req *v1alpha1.ListModelsRequest
 		return nil, status.Errorf(codes.Internal, "listing models: %v", err)
 	}
 	// The store returns every model; the page starts at offset.
-	models, next := pageOf(models[min(offset, int64(len(models))):], atespace, offset, size)
+	models, next := pageOf(models[min(offset, int64(len(models))):], atespace, offset, size, "")
 	return &v1alpha1.ListModelsResponse{Models: models, NextPageToken: next}, nil
 }
 
@@ -861,12 +862,16 @@ const (
 type pageToken struct {
 	Atespace string `json:"atespace"`
 	Offset   int64  `json:"offset"`
+	// Prefix, when set, is the ListTasks prefix filter the token was issued
+	// for. A token is only valid for a request with the same prefix, so a
+	// page cannot silently change filters halfway through a listing.
+	Prefix string `json:"prefix,omitempty"`
 }
 
 // pageStart returns the offset and size of the page a List request asks for.
 // An unset page size is defaultPageSize, and one above maxPageSize is coerced
 // down to it.
-func pageStart(atespace string, pageSize int32, token string) (offset, size int64, err error) {
+func pageStart(atespace string, pageSize int32, token, prefix string) (offset, size int64, err error) {
 	size = min(int64(pageSize), maxPageSize)
 	if size == 0 {
 		size = defaultPageSize
@@ -876,7 +881,7 @@ func pageStart(atespace string, pageSize int32, token string) (offset, size int6
 	}
 	var t pageToken
 	err = json.NewDecoder(base64.NewDecoder(base64.RawURLEncoding, strings.NewReader(token))).Decode(&t)
-	if err != nil || t.Atespace != atespace || t.Offset < 0 {
+	if err != nil || t.Atespace != atespace || t.Offset < 0 || t.Prefix != prefix {
 		return 0, 0, status.Error(codes.InvalidArgument, "invalid page_token")
 	}
 	return t.Offset, size, nil
@@ -884,10 +889,10 @@ func pageStart(atespace string, pageSize int32, token string) (offset, size int6
 
 // pageOf returns the first size of items, which start at offset, and the token
 // of the page after them if there is one.
-func pageOf[T any](items []T, atespace string, offset, size int64) ([]T, string) {
+func pageOf[T any](items []T, atespace string, offset, size int64, prefix string) ([]T, string) {
 	if int64(len(items)) <= size {
 		return items, ""
 	}
-	data, _ := json.Marshal(pageToken{Atespace: atespace, Offset: offset + size})
+	data, _ := json.Marshal(pageToken{Atespace: atespace, Offset: offset + size, Prefix: prefix})
 	return items[:size], base64.RawURLEncoding.EncodeToString(data)
 }
