@@ -385,6 +385,71 @@ func TestServer_ListPagination(t *testing.T) {
 	}
 }
 
+// listRecordingStore records the limit and offset of each gateway and model
+// list call.
+type listRecordingStore struct {
+	store.Store
+	gatewayLimit, gatewayOffset int64
+	modelLimit, modelOffset     int64
+}
+
+func (s *listRecordingStore) ListGateways(ctx context.Context, atespace string, limit, offset int64) ([]*v1alpha1.Gateway, error) {
+	s.gatewayLimit, s.gatewayOffset = limit, offset
+	return s.Store.ListGateways(ctx, atespace, limit, offset)
+}
+
+func (s *listRecordingStore) ListModels(ctx context.Context, atespace string, limit, offset int64) ([]*v1alpha1.Model, error) {
+	s.modelLimit, s.modelOffset = limit, offset
+	return s.Store.ListModels(ctx, atespace, limit, offset)
+}
+
+// A page is bounded in the store: the server asks for one row more than the
+// page size to learn whether another page follows.
+func TestListGatewaysModels_BoundsStoreQuery(t *testing.T) {
+	ctx := t.Context()
+	rec := &listRecordingStore{Store: memory.NewStore()}
+	srv := server.NewServer(rec, newTestTaskManager(substratetest.NewServer(t)))
+	for _, name := range []string{"a", "b", "c"} {
+		meta := &v1alpha1.ObjectMeta{Name: name, Atespace: "default"}
+		if err := rec.SaveGateway(ctx, &v1alpha1.Gateway{Metadata: meta}); err != nil {
+			t.Fatal(err)
+		}
+		if err := rec.SaveModel(ctx, &v1alpha1.Model{Metadata: meta}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	gw, err := srv.ListGateways(ctx, &v1alpha1.ListGatewaysRequest{Atespace: "default", PageSize: 2})
+	if err != nil || len(gw.GetGateways()) != 2 || gw.GetNextPageToken() == "" {
+		t.Fatalf("ListGateways = (%d gateways, token %q, %v), want 2 and a next page token", len(gw.GetGateways()), gw.GetNextPageToken(), err)
+	}
+	if rec.gatewayLimit != 3 || rec.gatewayOffset != 0 {
+		t.Errorf("store ListGateways(limit=%d, offset=%d), want (3, 0)", rec.gatewayLimit, rec.gatewayOffset)
+	}
+	gw, err = srv.ListGateways(ctx, &v1alpha1.ListGatewaysRequest{Atespace: "default", PageSize: 2, PageToken: gw.GetNextPageToken()})
+	if err != nil || len(gw.GetGateways()) != 1 || gw.GetNextPageToken() != "" {
+		t.Fatalf("ListGateways page 2 = (%d gateways, token %q, %v), want 1 and no token", len(gw.GetGateways()), gw.GetNextPageToken(), err)
+	}
+	if rec.gatewayLimit != 3 || rec.gatewayOffset != 2 {
+		t.Errorf("store ListGateways(limit=%d, offset=%d), want (3, 2)", rec.gatewayLimit, rec.gatewayOffset)
+	}
+
+	m, err := srv.ListModels(ctx, &v1alpha1.ListModelsRequest{Atespace: "default", PageSize: 2})
+	if err != nil || len(m.GetModels()) != 2 || m.GetNextPageToken() == "" {
+		t.Fatalf("ListModels = (%d models, token %q, %v), want 2 and a next page token", len(m.GetModels()), m.GetNextPageToken(), err)
+	}
+	if rec.modelLimit != 3 || rec.modelOffset != 0 {
+		t.Errorf("store ListModels(limit=%d, offset=%d), want (3, 0)", rec.modelLimit, rec.modelOffset)
+	}
+	m, err = srv.ListModels(ctx, &v1alpha1.ListModelsRequest{Atespace: "default", PageSize: 2, PageToken: m.GetNextPageToken()})
+	if err != nil || len(m.GetModels()) != 1 || m.GetNextPageToken() != "" {
+		t.Fatalf("ListModels page 2 = (%d models, token %q, %v), want 1 and no token", len(m.GetModels()), m.GetNextPageToken(), err)
+	}
+	if rec.modelLimit != 3 || rec.modelOffset != 2 {
+		t.Errorf("store ListModels(limit=%d, offset=%d), want (3, 2)", rec.modelLimit, rec.modelOffset)
+	}
+}
+
 // resourceNames returns the names of resources, in order.
 func resourceNames[T interface{ GetMetadata() *v1alpha1.ObjectMeta }](resources []T) []string {
 	var names []string

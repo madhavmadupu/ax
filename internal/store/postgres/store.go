@@ -420,9 +420,12 @@ func (s *Store) GetGateway(ctx context.Context, atespace, name string) (*v1alpha
 }
 
 // ListGateways lists gateways in an atespace, or across all atespaces when
-// atespace is "" or "*", most recently saved first.
-func (s *Store) ListGateways(ctx context.Context, atespace string) ([]*v1alpha1.Gateway, error) {
-	return list(ctx, s, gatewaysTable, atespace, 0, 0, func() *v1alpha1.Gateway { return &v1alpha1.Gateway{} })
+// atespace is "" or "*", most recently saved first. A limit <= 0 defaults to 50.
+func (s *Store) ListGateways(ctx context.Context, atespace string, limit, offset int64) ([]*v1alpha1.Gateway, error) {
+	if limit <= 0 {
+		limit = defaultPageLimit
+	}
+	return list(ctx, s, gatewaysTable, atespace, limit, offset, func() *v1alpha1.Gateway { return &v1alpha1.Gateway{} })
 }
 
 // DeleteGateway removes a gateway. Deleting a missing gateway is not an error.
@@ -460,9 +463,12 @@ func (s *Store) GetModel(ctx context.Context, atespace, name string) (*v1alpha1.
 }
 
 // ListModels lists models in an atespace, or across all atespaces when
-// atespace is "" or "*", most recently saved first.
-func (s *Store) ListModels(ctx context.Context, atespace string) ([]*v1alpha1.Model, error) {
-	return list(ctx, s, modelsTable, atespace, 0, 0, func() *v1alpha1.Model { return &v1alpha1.Model{} })
+// atespace is "" or "*", most recently saved first. A limit <= 0 defaults to 50.
+func (s *Store) ListModels(ctx context.Context, atespace string, limit, offset int64) ([]*v1alpha1.Model, error) {
+	if limit <= 0 {
+		limit = defaultPageLimit
+	}
+	return list(ctx, s, modelsTable, atespace, limit, offset, func() *v1alpha1.Model { return &v1alpha1.Model{} })
 }
 
 // DeleteModel removes a model. It returns store.ErrNotFound if the model

@@ -154,7 +154,7 @@ func TestListNewestFirst(t *testing.T) {
 			t.Fatalf("SaveGateway: %v", err)
 		}
 	}
-	if list, err := s.ListGateways(ctx, "*"); err != nil || len(list) != 2 || list[0].GetMetadata().GetName() != "g2" {
+	if list, err := s.ListGateways(ctx, "*", 50, 0); err != nil || len(list) != 2 || list[0].GetMetadata().GetName() != "g2" {
 		t.Errorf("ListGateways = %v, %v; want g2 first", list, err)
 	}
 	for _, m := range []string{"m1", "m2"} {
@@ -162,7 +162,7 @@ func TestListNewestFirst(t *testing.T) {
 			t.Fatalf("SaveModel: %v", err)
 		}
 	}
-	if list, err := s.ListModels(ctx, "*"); err != nil || len(list) != 2 || list[0].GetMetadata().GetName() != "m2" {
+	if list, err := s.ListModels(ctx, "*", 50, 0); err != nil || len(list) != 2 || list[0].GetMetadata().GetName() != "m2" {
 		t.Errorf("ListModels = %v, %v; want m2 first", list, err)
 	}
 }

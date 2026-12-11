@@ -50,12 +50,12 @@ func (s *Server) ListGateways(ctx context.Context, req *v1alpha1.ListGatewaysReq
 	if err != nil {
 		return nil, err
 	}
-	gateways, err := s.store.ListGateways(ctx, atespace)
+	// One gateway more than the page shows whether another page follows.
+	gateways, err := s.store.ListGateways(ctx, atespace, size+1, offset)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "listing gateways: %v", err)
 	}
-	// The store returns every gateway; the page starts at offset.
-	gateways, next := pageOf(gateways[min(offset, int64(len(gateways))):], atespace, offset, size)
+	gateways, next := pageOf(gateways, atespace, offset, size)
 	return &v1alpha1.ListGatewaysResponse{Gateways: gateways, NextPageToken: next}, nil
 }
 

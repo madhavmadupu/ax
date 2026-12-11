@@ -63,7 +63,7 @@ The control plane exposes the `ax.v1alpha1.AX` gRPC service. Health checks are p
 | RPC | Description |
 |---|---|
 | `GetGateway` | Get a gateway by atespace and name. |
-| `ListGateways` | List gateways in an atespace. |
+| `ListGateways` | List gateways in an atespace, with pagination. |
 | `CreateGateway` | Create a gateway (fails if it already exists). |
 | `UpdateGateway` | Update a gateway (fails if it does not exist). |
 | `DeleteGateway` | Delete a gateway (refused while a task binds it). |
@@ -73,7 +73,7 @@ The control plane exposes the `ax.v1alpha1.AX` gRPC service. Health checks are p
 | RPC | Description |
 |---|---|
 | `GetModel` | Get a model configuration by atespace and name. |
-| `ListModels` | List model configurations in an atespace. |
+| `ListModels` | List model configurations in an atespace, with pagination. |
 | `UpdateModel` | Create or update a model configuration. |
 | `DeleteModel` | Delete a model configuration. |
 

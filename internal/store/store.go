@@ -49,12 +49,12 @@ type Store interface {
 
 	SaveGateway(ctx context.Context, gw *v1alpha1.Gateway) error
 	GetGateway(ctx context.Context, atespace, name string) (*v1alpha1.Gateway, error)
-	ListGateways(ctx context.Context, atespace string) ([]*v1alpha1.Gateway, error)
+	ListGateways(ctx context.Context, atespace string, limit, offset int64) ([]*v1alpha1.Gateway, error)
 	DeleteGateway(ctx context.Context, atespace, name string) error
 
 	SaveModel(ctx context.Context, model *v1alpha1.Model) error
 	GetModel(ctx context.Context, atespace, name string) (*v1alpha1.Model, error)
-	ListModels(ctx context.Context, atespace string) ([]*v1alpha1.Model, error)
+	ListModels(ctx context.Context, atespace string, limit, offset int64) ([]*v1alpha1.Model, error)
 	// DeleteModel returns ErrNotFound if the model does not exist.
 	DeleteModel(ctx context.Context, atespace, name string) error
 

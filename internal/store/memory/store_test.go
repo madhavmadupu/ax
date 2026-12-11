@@ -87,6 +87,59 @@ func TestListPagination(t *testing.T) {
 	}
 }
 
+func TestListGatewaysModelsPagination(t *testing.T) {
+	ctx := t.Context()
+	s := memory.NewStore()
+	for _, name := range []string{"c", "a", "b"} {
+		meta := &v1alpha1.ObjectMeta{Name: name, Atespace: "default"}
+		if err := s.SaveGateway(ctx, &v1alpha1.Gateway{Metadata: meta}); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SaveModel(ctx, &v1alpha1.Model{Metadata: meta}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	names := func(items interface{ GetMetadata() *v1alpha1.ObjectMeta }) string {
+		return items.GetMetadata().GetName()
+	}
+	gwNames := func(items []*v1alpha1.Gateway, err error) ([]string, error) {
+		var out []string
+		for _, i := range items {
+			out = append(out, names(i))
+		}
+		return out, err
+	}
+	modelNames := func(items []*v1alpha1.Model, err error) ([]string, error) {
+		var out []string
+		for _, i := range items {
+			out = append(out, names(i))
+		}
+		return out, err
+	}
+	tests := []struct {
+		name          string
+		limit, offset int64
+		want          []string
+	}{
+		{name: "limit 1 offset 1", limit: 1, offset: 1, want: []string{"b"}},
+		{name: "negative offset and default limit", limit: 0, offset: -5, want: []string{"a", "b", "c"}},
+		{name: "offset past the end", limit: 10, offset: 99, want: nil},
+		{name: "max limit with offset", limit: math.MaxInt64, offset: 1, want: []string{"b", "c"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := gwNames(s.ListGateways(ctx, "default", tc.limit, tc.offset))
+			if err != nil || !slices.Equal(got, tc.want) {
+				t.Errorf("ListGateways(limit=%d, offset=%d) = %v, %v; want %v", tc.limit, tc.offset, got, err, tc.want)
+			}
+			got, err = modelNames(s.ListModels(ctx, "default", tc.limit, tc.offset))
+			if err != nil || !slices.Equal(got, tc.want) {
+				t.Errorf("ListModels(limit=%d, offset=%d) = %v, %v; want %v", tc.limit, tc.offset, got, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestUpdateWorkspaceStatus(t *testing.T) {
 	ctx := t.Context()
 	s := memory.NewStore()

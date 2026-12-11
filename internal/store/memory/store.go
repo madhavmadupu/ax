@@ -305,7 +305,7 @@ func (s *MemoryStore) GetModel(ctx context.Context, atespace, name string) (*v1a
 	return cp, nil
 }
 
-func (s *MemoryStore) ListModels(ctx context.Context, atespace string) ([]*v1alpha1.Model, error) {
+func (s *MemoryStore) ListModels(ctx context.Context, atespace string, limit, offset int64) ([]*v1alpha1.Model, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -317,7 +317,7 @@ func (s *MemoryStore) ListModels(ctx context.Context, atespace string) ([]*v1alp
 		}
 	}
 	sortByKey(result)
-	return result, nil
+	return paginate(result, limit, offset), nil
 }
 
 func (s *MemoryStore) DeleteModel(ctx context.Context, atespace, name string) error {
@@ -439,7 +439,7 @@ func (s *MemoryStore) GetGateway(ctx context.Context, atespace, name string) (*v
 	return cp, nil
 }
 
-func (s *MemoryStore) ListGateways(ctx context.Context, atespace string) ([]*v1alpha1.Gateway, error) {
+func (s *MemoryStore) ListGateways(ctx context.Context, atespace string, limit, offset int64) ([]*v1alpha1.Gateway, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 
@@ -451,7 +451,7 @@ func (s *MemoryStore) ListGateways(ctx context.Context, atespace string) ([]*v1a
 		}
 	}
 	sortByKey(result)
-	return result, nil
+	return paginate(result, limit, offset), nil
 }
 
 func (s *MemoryStore) DeleteGateway(ctx context.Context, atespace, name string) error {

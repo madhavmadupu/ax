@@ -767,12 +767,12 @@ func (s *Server) ListModels(ctx context.Context, req *v1alpha1.ListModelsRequest
 	if err != nil {
 		return nil, err
 	}
-	models, err := s.store.ListModels(ctx, atespace)
+	// One model more than the page shows whether another page follows.
+	models, err := s.store.ListModels(ctx, atespace, size+1, offset)
 	if err != nil {
 		return nil, status.Errorf(codes.Internal, "listing models: %v", err)
 	}
-	// The store returns every model; the page starts at offset.
-	models, next := pageOf(models[min(offset, int64(len(models))):], atespace, offset, size)
+	models, next := pageOf(models, atespace, offset, size)
 	return &v1alpha1.ListModelsResponse{Models: models, NextPageToken: next}, nil
 }
 
