@@ -131,6 +131,30 @@ func TestListTasksPrefixFilter(t *testing.T) {
 	}
 }
 
+func TestListTasksPrefixFilterAllAtespaces(t *testing.T) {
+	ctx := t.Context()
+	s := memory.NewStore()
+	for _, k := range [][2]string{{"a", "coord-1"}, {"a", "other-1"}, {"b", "coord-2"}, {"b", "other-2"}} {
+		if err := s.SaveTask(ctx, &v1alpha1.Task{
+			Metadata: &v1alpha1.ObjectMeta{Name: k[1], Atespace: k[0]},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	got, err := s.ListTasks(ctx, "*", "coord-", 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, task := range got {
+		names = append(names, task.GetMetadata().GetAtespace()+"/"+task.GetMetadata().GetName())
+	}
+	if !slices.Equal(names, []string{"a/coord-1", "b/coord-2"}) {
+		t.Fatalf("ListTasks(atespace=*, prefix=coord-) = %v; want [a/coord-1 b/coord-2]", names)
+	}
+}
+
 func TestUpdateWorkspaceStatus(t *testing.T) {
 	ctx := t.Context()
 	s := memory.NewStore()

@@ -250,7 +250,7 @@ Usage:
 
 Available Commands:
   apply -f <file|url>     Apply resources (tasks, workspaces, gateways, models) from a file, URL, or stdin
-  get tasks               List tasks
+  get tasks [--prefix <p>] List tasks, optionally only names starting with <p>
   get task <name>         Get a specific task
   get workspaces          List workspaces
   get workspace <name>    Get a specific workspace
@@ -497,6 +497,11 @@ func runGet(serverURL, atespace string, args []string) error {
 	}
 
 	resource := strings.ToLower(args[0])
+
+	isTaskList := (resource == "tasks" || resource == "task") && len(args) == 1
+	if prefix != "" && !isTaskList {
+		return fmt.Errorf("--prefix is only supported when listing tasks (ax get tasks --prefix <prefix>)")
+	}
 
 	client, conn, err := getAXClient(serverURL)
 	if err != nil {

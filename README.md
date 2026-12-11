@@ -158,6 +158,7 @@ ax apply -f examples/simple.yaml
 # Tasks
 ax get tasks                          # list
 ax get tasks -a my-atespace           # list in another atespace
+ax get tasks --prefix coord-          # list only tasks whose name starts with coord-
 ax get task task123                   # full spec + live status as YAML
 ax describe task task123              # human-readable detail
 ax suspend task task123               # checkpoint actor state and pause

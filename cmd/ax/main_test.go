@@ -847,3 +847,16 @@ func TestRunDescribeShowsLiveActorUID(t *testing.T) {
 		})
 	}
 }
+
+func TestRunGetRejectsPrefixOutsideTaskList(t *testing.T) {
+	for _, args := range [][]string{
+		{"task", "foo", "--prefix", "x"},
+		{"workspaces", "--prefix", "x"},
+		{"--prefix=x", "gateways"},
+	} {
+		err := runGet("", "default", args)
+		if err == nil || !strings.Contains(err.Error(), "--prefix is only supported when listing tasks") {
+			t.Errorf("runGet(%q) error = %v, want --prefix rejection", args, err)
+		}
+	}
+}
