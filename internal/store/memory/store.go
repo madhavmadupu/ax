@@ -15,6 +15,7 @@
 package memory
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -54,6 +55,15 @@ type MemoryStore struct {
 	models           map[string]*v1alpha1.Model
 	workspaces       map[string]*v1alpha1.Workspace
 	gateways         map[string]*v1alpha1.Gateway
+
+	// seq is a monotonic counter that records save order without a wall
+	// clock. Each resource's value, by key, is the counterpart of the
+	// saved_at column in the Postgres store.
+	seq          uint64
+	taskSeq      map[string]uint64
+	modelSeq     map[string]uint64
+	workspaceSeq map[string]uint64
+	gatewaySeq   map[string]uint64
 }
 
 var _ store.Store = (*MemoryStore)(nil)
@@ -67,14 +77,33 @@ func NewStore() *MemoryStore {
 		models:           make(map[string]*v1alpha1.Model),
 		workspaces:       make(map[string]*v1alpha1.Workspace),
 		gateways:         make(map[string]*v1alpha1.Gateway),
+		taskSeq:          make(map[string]uint64),
+		modelSeq:         make(map[string]uint64),
+		workspaceSeq:     make(map[string]uint64),
+		gatewaySeq:       make(map[string]uint64),
 	}
 }
 
-// sortByKey orders resources by atespace and name, so that lists, and pages
-// of them, come back in a stable order.
-func sortByKey[T interface{ GetMetadata() *v1alpha1.ObjectMeta }](items []T) {
+// touchLocked records key as saved now, moving it to the front of lists.
+// Caller must hold s.mu.Lock.
+func (s *MemoryStore) touchLocked(seqs map[string]uint64, key string) {
+	s.seq++
+	seqs[key] = s.seq
+}
+
+// sortNewestFirst orders resources by most recent save, newest first, breaking
+// ties by atespace and then name, as the Postgres store does. seqs maps
+// resource keys to their save sequence.
+func sortNewestFirst[T interface{ GetMetadata() *v1alpha1.ObjectMeta }](items []T, seqs map[string]uint64) {
 	sort.Slice(items, func(i, j int) bool {
-		return metaKey(items[i].GetMetadata()) < metaKey(items[j].GetMetadata())
+		a, b := items[i].GetMetadata(), items[j].GetMetadata()
+		if sa, sb := seqs[metaKey(a)], seqs[metaKey(b)]; sa != sb {
+			return sa > sb
+		}
+		if a.GetAtespace() != b.GetAtespace() {
+			return a.GetAtespace() < b.GetAtespace()
+		}
+		return a.GetName() < b.GetName()
 	})
 }
 
@@ -134,6 +163,10 @@ func (s *MemoryStore) SaveTask(ctx context.Context, task *v1alpha1.Task) error {
 		s.unindexTaskLocked(old)
 	}
 	s.tasks[key] = cp
+	if _, ok := s.taskSeq[key]; !ok {
+		// A task keeps its position when saved again.
+		s.touchLocked(s.taskSeq, key)
+	}
 	s.indexTaskLocked(cp)
 	s.mu.Unlock()
 
@@ -161,7 +194,7 @@ func (s *MemoryStore) ListTasks(ctx context.Context, atespace string, limit, off
 			result = append(result, clone(t))
 		}
 	}
-	sortByKey(result)
+	sortNewestFirst(result, s.taskSeq)
 	return paginate(result, limit, offset), nil
 }
 
@@ -186,24 +219,25 @@ func (s *MemoryStore) DeleteTask(ctx context.Context, atespace, name string) err
 	if old, ok := s.tasks[key]; ok {
 		s.unindexTaskLocked(old)
 		delete(s.tasks, key)
+		delete(s.taskSeq, key)
 	}
 	return nil
 }
 
 // ListTaskNamesByWorkspace returns the names of tasks in atespace binding
-// workspace, sorted by name. A limit <= 0 returns all matching task names.
+// workspace, newest first. A limit <= 0 returns all matching task names.
 func (s *MemoryStore) ListTaskNamesByWorkspace(_ context.Context, atespace, workspace string, limit int64) ([]string, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return listTaskNames(s.tasksByWorkspace, atespace, workspace, limit), nil
+	return listTaskNames(s.tasksByWorkspace, s.taskSeq, atespace, workspace, limit), nil
 }
 
 // ListTaskNamesByGateway returns the names of tasks in atespace binding
-// gateway, sorted by name. A limit <= 0 returns all matching task names.
+// gateway, newest first. A limit <= 0 returns all matching task names.
 func (s *MemoryStore) ListTaskNamesByGateway(_ context.Context, atespace, gateway string, limit int64) ([]string, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return listTaskNames(s.tasksByGateway, atespace, gateway, limit), nil
+	return listTaskNames(s.tasksByGateway, s.taskSeq, atespace, gateway, limit), nil
 }
 
 // indexTaskLocked records task's Workspace and Gateway bindings. Caller must hold s.mu.Lock.
@@ -247,8 +281,8 @@ func removeBinding(index map[bindingKey]nameSet, atespace, target, taskName stri
 	}
 }
 
-// listTaskNames returns sorted task names bound to target in atespace, capped at limit when limit > 0.
-func listTaskNames(index map[bindingKey]nameSet, atespace, target string, limit int64) []string {
+// listTaskNames returns task names, newest first, bound to target in atespace, capped at limit when limit > 0.
+func listTaskNames(index map[bindingKey]nameSet, seqs map[string]uint64, atespace, target string, limit int64) []string {
 	if target == "" {
 		return nil
 	}
@@ -263,7 +297,12 @@ func listTaskNames(index map[bindingKey]nameSet, atespace, target string, limit 
 	for n := range names {
 		out = append(out, n)
 	}
-	slices.Sort(out)
+	slices.SortFunc(out, func(a, b string) int {
+		if sa, sb := seqs[taskKey(atespace, a)], seqs[taskKey(atespace, b)]; sa != sb {
+			return cmp.Compare(sb, sa)
+		}
+		return cmp.Compare(a, b)
+	})
 	if limit > 0 && int64(len(out)) > limit {
 		out = out[:limit]
 	}
@@ -289,7 +328,9 @@ func (s *MemoryStore) SaveModel(ctx context.Context, model *v1alpha1.Model) erro
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cp := clone(model)
-	s.models[metaKey(model.Metadata)] = cp
+	key := metaKey(model.Metadata)
+	s.models[key] = cp
+	s.touchLocked(s.modelSeq, key)
 	return nil
 }
 
@@ -316,7 +357,7 @@ func (s *MemoryStore) ListModels(ctx context.Context, atespace string) ([]*v1alp
 			result = append(result, cp)
 		}
 	}
-	sortByKey(result)
+	sortNewestFirst(result, s.modelSeq)
 	return result, nil
 }
 
@@ -329,6 +370,7 @@ func (s *MemoryStore) DeleteModel(ctx context.Context, atespace, name string) er
 		return store.ErrNotFound
 	}
 	delete(s.models, key)
+	delete(s.modelSeq, key)
 	return nil
 }
 
@@ -351,7 +393,9 @@ func (s *MemoryStore) SaveWorkspace(ctx context.Context, ws *v1alpha1.Workspace)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cp := clone(ws)
-	s.workspaces[metaKey(ws.Metadata)] = cp
+	key := metaKey(ws.Metadata)
+	s.workspaces[key] = cp
+	s.touchLocked(s.workspaceSeq, key)
 	return nil
 }
 
@@ -378,7 +422,7 @@ func (s *MemoryStore) ListWorkspaces(ctx context.Context, atespace string, limit
 			result = append(result, cp)
 		}
 	}
-	sortByKey(result)
+	sortNewestFirst(result, s.workspaceSeq)
 	return paginate(result, limit, offset), nil
 }
 
@@ -400,7 +444,9 @@ func (s *MemoryStore) DeleteWorkspace(ctx context.Context, atespace, name string
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	delete(s.workspaces, taskKey(atespace, name))
+	key := taskKey(atespace, name)
+	delete(s.workspaces, key)
+	delete(s.workspaceSeq, key)
 	return nil
 }
 
@@ -423,7 +469,9 @@ func (s *MemoryStore) SaveGateway(ctx context.Context, gw *v1alpha1.Gateway) err
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	cp := clone(gw)
-	s.gateways[metaKey(gw.Metadata)] = cp
+	key := metaKey(gw.Metadata)
+	s.gateways[key] = cp
+	s.touchLocked(s.gatewaySeq, key)
 	return nil
 }
 
@@ -450,7 +498,7 @@ func (s *MemoryStore) ListGateways(ctx context.Context, atespace string) ([]*v1a
 			result = append(result, cp)
 		}
 	}
-	sortByKey(result)
+	sortNewestFirst(result, s.gatewaySeq)
 	return result, nil
 }
 
@@ -458,7 +506,9 @@ func (s *MemoryStore) DeleteGateway(ctx context.Context, atespace, name string) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	delete(s.gateways, taskKey(atespace, name))
+	key := taskKey(atespace, name)
+	delete(s.gateways, key)
+	delete(s.gatewaySeq, key)
 	return nil
 }
 

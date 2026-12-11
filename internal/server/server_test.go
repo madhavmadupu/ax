@@ -291,7 +291,8 @@ func TestServerGRPC(t *testing.T) {
 	}
 }
 
-// TestServer_ListPagination pages through every kind with page tokens, then
+// TestServer_ListPagination pages through every kind with page tokens, which
+// list the most recently saved resource first, then
 // checks the page size and page token rules, which the kinds share, on models.
 func TestServer_ListPagination(t *testing.T) {
 	st := memory.NewStore()
@@ -338,12 +339,12 @@ func TestServer_ListPagination(t *testing.T) {
 	for _, tc := range lists {
 		t.Run(tc.kind, func(t *testing.T) {
 			first, pageToken, err := tc.list(2, "")
-			if err != nil || !slices.Equal(first, []string{"a", "b"}) || pageToken == "" {
-				t.Fatalf("first page = (%v, %q, %v), want [a b] and a next page token", first, pageToken, err)
+			if err != nil || !slices.Equal(first, []string{"d", "c"}) || pageToken == "" {
+				t.Fatalf("first page = (%v, %q, %v), want [d c] and a next page token", first, pageToken, err)
 			}
 			last, pageToken, err := tc.list(2, pageToken)
-			if err != nil || !slices.Equal(last, []string{"c", "d"}) || pageToken != "" {
-				t.Fatalf("last page = (%v, %q, %v), want [c d] and no next page token", last, pageToken, err)
+			if err != nil || !slices.Equal(last, []string{"b", "a"}) || pageToken != "" {
+				t.Fatalf("last page = (%v, %q, %v), want [b a] and no next page token", last, pageToken, err)
 			}
 			if _, _, err := tc.list(-1, ""); status.Code(err) != codes.InvalidArgument {
 				t.Fatalf("negative page size: err = %v, want InvalidArgument", err)

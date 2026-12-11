@@ -57,18 +57,18 @@ func TestListPagination(t *testing.T) {
 	}
 
 	page, err := s.ListWorkspaces(ctx, "default", 1, 1)
-	if err != nil || !slices.Equal(wsNames(page), []string{"ws-b"}) {
-		t.Fatalf("ListWorkspaces(limit=1, offset=1) = %v, %v; want [ws-b]", wsNames(page), err)
+	if err != nil || !slices.Equal(wsNames(page), []string{"ws-a"}) {
+		t.Fatalf("ListWorkspaces(limit=1, offset=1) = %v, %v; want [ws-a]", wsNames(page), err)
 	}
 
 	// Negative offset clamps to 0 and limit <= 0 applies default page limit.
 	allWS, err := s.ListWorkspaces(ctx, "default", 0, -5)
-	if err != nil || !slices.Equal(wsNames(allWS), []string{"ws-a", "ws-b", "ws-c"}) {
-		t.Fatalf("ListWorkspaces(limit=0, offset=-5) = %v, %v; want [ws-a ws-b ws-c]", wsNames(allWS), err)
+	if err != nil || !slices.Equal(wsNames(allWS), []string{"ws-b", "ws-a", "ws-c"}) {
+		t.Fatalf("ListWorkspaces(limit=0, offset=-5) = %v, %v; want [ws-b ws-a ws-c]", wsNames(allWS), err)
 	}
 	allTasks, err := s.ListTasks(ctx, "default", 0, -1)
-	if err != nil || !slices.Equal(taskNames(allTasks), []string{"task-a", "task-b", "task-c"}) {
-		t.Fatalf("ListTasks(limit=0, offset=-1) = %v, %v; want [task-a task-b task-c]", taskNames(allTasks), err)
+	if err != nil || !slices.Equal(taskNames(allTasks), []string{"task-b", "task-a", "task-c"}) {
+		t.Fatalf("ListTasks(limit=0, offset=-1) = %v, %v; want [task-b task-a task-c]", taskNames(allTasks), err)
 	}
 
 	empty, err := s.ListWorkspaces(ctx, "default", 10, 99)
@@ -78,12 +78,12 @@ func TestListPagination(t *testing.T) {
 
 	// Large limit + positive offset must not overflow int64 and panic.
 	maxWS, err := s.ListWorkspaces(ctx, "default", math.MaxInt64, 1)
-	if err != nil || !slices.Equal(wsNames(maxWS), []string{"ws-b", "ws-c"}) {
-		t.Fatalf("ListWorkspaces(limit=MaxInt64, offset=1) = %v, %v; want [ws-b ws-c]", wsNames(maxWS), err)
+	if err != nil || !slices.Equal(wsNames(maxWS), []string{"ws-a", "ws-c"}) {
+		t.Fatalf("ListWorkspaces(limit=MaxInt64, offset=1) = %v, %v; want [ws-a ws-c]", wsNames(maxWS), err)
 	}
 	maxTasks, err := s.ListTasks(ctx, "default", math.MaxInt64, 1)
-	if err != nil || !slices.Equal(taskNames(maxTasks), []string{"task-b", "task-c"}) {
-		t.Fatalf("ListTasks(limit=MaxInt64, offset=1) = %v, %v; want [task-b task-c]", taskNames(maxTasks), err)
+	if err != nil || !slices.Equal(taskNames(maxTasks), []string{"task-a", "task-c"}) {
+		t.Fatalf("ListTasks(limit=MaxInt64, offset=1) = %v, %v; want [task-a task-c]", taskNames(maxTasks), err)
 	}
 }
 
@@ -260,5 +260,173 @@ func TestListTaskNamesByWorkspaceAndGateway(t *testing.T) {
 	got, err = s.ListTaskNamesByGateway(ctx, "ns1", "gw-1", 0)
 	if err != nil || len(got) != 0 {
 		t.Fatalf("after delete, gw-1 = %v, %v; want empty", got, err)
+	}
+}
+
+// TestListNewestFirst mirrors the Postgres store's test of the same name:
+// lists return the most recently saved resource first. Re-saving a workspace,
+// gateway, or model moves it to the front; re-saving a task, or updating a
+// status, does not; deleting and saving again does.
+func TestListNewestFirst(t *testing.T) {
+	ctx := t.Context()
+	s := memory.NewStore()
+	saveTask := func(atespace, name string) {
+		t.Helper()
+		if err := s.SaveTask(ctx, &v1alpha1.Task{Metadata: &v1alpha1.ObjectMeta{Atespace: atespace, Name: name}}); err != nil {
+			t.Fatalf("SaveTask: %v", err)
+		}
+	}
+	saveTask("a", "a1")
+	saveTask("a", "a2")
+	saveTask("a", "a3")
+	saveTask("b", "b1")
+	saveTask("a", "a1")
+	if err := s.UpdateTaskStatus(ctx, "a", "a2", &v1alpha1.TaskStatus{State: v1alpha1.TaskState_TASK_STATE_SUSPENDED}); err != nil {
+		t.Fatalf("UpdateTaskStatus: %v", err)
+	}
+
+	checkTasks := func(atespace string, limit, offset int64, want ...string) {
+		t.Helper()
+		tasks, err := s.ListTasks(ctx, atespace, limit, offset)
+		if err != nil {
+			t.Fatalf("ListTasks(%q, %d, %d): %v", atespace, limit, offset, err)
+		}
+		var got []string
+		for _, task := range tasks {
+			got = append(got, task.GetMetadata().GetAtespace()+"/"+task.GetMetadata().GetName())
+		}
+		if !slices.Equal(got, want) {
+			t.Errorf("ListTasks(%q, %d, %d) = %v, want %v", atespace, limit, offset, got, want)
+		}
+	}
+	checkTasks("a", 10, 0, "a/a3", "a/a2", "a/a1")
+	checkTasks("*", 10, 0, "b/b1", "a/a3", "a/a2", "a/a1")
+	checkTasks("*", 2, 2, "a/a2", "a/a1")
+	checkTasks("a", 1, 1, "a/a2")
+
+	// Deleting a task and saving it again makes it new.
+	if err := s.DeleteTask(ctx, "a", "a3"); err != nil {
+		t.Fatalf("DeleteTask: %v", err)
+	}
+	saveTask("a", "a3")
+	checkTasks("a", 10, 0, "a/a3", "a/a2", "a/a1")
+	saveTask("a", "a4")
+	if err := s.DeleteTask(ctx, "a", "a4"); err != nil {
+		t.Fatalf("DeleteTask: %v", err)
+	}
+	checkTasks("a", 10, 0, "a/a3", "a/a2", "a/a1")
+
+	names := func(items any) []string {
+		var out []string
+		switch items := items.(type) {
+		case []*v1alpha1.Workspace:
+			for _, i := range items {
+				out = append(out, i.GetMetadata().GetName())
+			}
+		case []*v1alpha1.Gateway:
+			for _, i := range items {
+				out = append(out, i.GetMetadata().GetName())
+			}
+		case []*v1alpha1.Model:
+			for _, i := range items {
+				out = append(out, i.GetMetadata().GetName())
+			}
+		}
+		return out
+	}
+	meta := func(name string) *v1alpha1.ObjectMeta { return &v1alpha1.ObjectMeta{Name: name} }
+	for _, n := range []string{"w1", "w2"} {
+		if err := s.SaveWorkspace(ctx, &v1alpha1.Workspace{Metadata: meta(n)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if list, err := s.ListWorkspaces(ctx, "*", 50, 0); err != nil || !slices.Equal(names(list), []string{"w2", "w1"}) {
+		t.Errorf("ListWorkspaces = %v, %v; want [w2 w1]", names(list), err)
+	}
+	if page, err := s.ListWorkspaces(ctx, "*", 1, 1); err != nil || !slices.Equal(names(page), []string{"w1"}) {
+		t.Errorf("ListWorkspaces(limit=1, offset=1) = %v, %v; want [w1]", names(page), err)
+	}
+	if err := s.SaveWorkspace(ctx, &v1alpha1.Workspace{Metadata: meta("w1")}); err != nil {
+		t.Fatal(err)
+	}
+	if list, err := s.ListWorkspaces(ctx, "*", 50, 0); err != nil || !slices.Equal(names(list), []string{"w1", "w2"}) {
+		t.Errorf("ListWorkspaces after re-saving w1 = %v, %v; want [w1 w2]", names(list), err)
+	}
+	// A status update does not move a workspace.
+	if err := s.UpdateWorkspaceStatus(ctx, "default", "w2", &v1alpha1.WorkspaceStatus{Phase: v1alpha1.WorkspacePhaseReady}); err != nil {
+		t.Fatal(err)
+	}
+	if list, err := s.ListWorkspaces(ctx, "*", 50, 0); err != nil || !slices.Equal(names(list), []string{"w1", "w2"}) {
+		t.Errorf("ListWorkspaces after status update = %v, %v; want [w1 w2]", names(list), err)
+	}
+
+	for _, n := range []string{"g1", "g2"} {
+		if err := s.SaveGateway(ctx, &v1alpha1.Gateway{Metadata: meta(n)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.SaveGateway(ctx, &v1alpha1.Gateway{Metadata: meta("g1")}); err != nil {
+		t.Fatal(err)
+	}
+	if list, err := s.ListGateways(ctx, "*"); err != nil || !slices.Equal(names(list), []string{"g1", "g2"}) {
+		t.Errorf("ListGateways after re-saving g1 = %v, %v; want [g1 g2]", names(list), err)
+	}
+
+	for _, n := range []string{"m1", "m2"} {
+		if err := s.SaveModel(ctx, &v1alpha1.Model{Metadata: meta(n)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if list, err := s.ListModels(ctx, "*"); err != nil || !slices.Equal(names(list), []string{"m2", "m1"}) {
+		t.Errorf("ListModels = %v, %v; want [m2 m1]", names(list), err)
+	}
+	if err := s.SaveModel(ctx, &v1alpha1.Model{Metadata: meta("m1")}); err != nil {
+		t.Fatal(err)
+	}
+	if list, err := s.ListModels(ctx, "*"); err != nil || !slices.Equal(names(list), []string{"m1", "m2"}) {
+		t.Errorf("ListModels after re-saving m1 = %v, %v; want [m1 m2]", names(list), err)
+	}
+	if err := s.DeleteModel(ctx, "default", "m2"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveModel(ctx, &v1alpha1.Model{Metadata: meta("m2")}); err != nil {
+		t.Fatal(err)
+	}
+	if list, err := s.ListModels(ctx, "*"); err != nil || !slices.Equal(names(list), []string{"m2", "m1"}) {
+		t.Errorf("ListModels after delete and save of m2 = %v, %v; want [m2 m1]", names(list), err)
+	}
+}
+
+// TestListTaskNamesNewestFirst checks that task names bound to a workspace or
+// gateway come back newest first, as in the Postgres store, and that a
+// re-saved task keeps its position.
+func TestListTaskNamesNewestFirst(t *testing.T) {
+	ctx := t.Context()
+	s := memory.NewStore()
+	for _, name := range []string{"t-c", "t-a", "t-b"} {
+		task := &v1alpha1.Task{
+			Metadata: &v1alpha1.ObjectMeta{Atespace: "ns", Name: name},
+			Spec: &v1alpha1.TaskSpec{
+				Workspace: &v1alpha1.WorkspaceRef{Name: "ws"},
+				Gateway:   &v1alpha1.GatewayRef{Name: "gw"},
+			},
+		}
+		if err := s.SaveTask(ctx, task); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Saving t-c again keeps it oldest.
+	if err := s.SaveTask(ctx, &v1alpha1.Task{
+		Metadata: &v1alpha1.ObjectMeta{Atespace: "ns", Name: "t-c"},
+		Spec:     &v1alpha1.TaskSpec{Workspace: &v1alpha1.WorkspaceRef{Name: "ws"}, Gateway: &v1alpha1.GatewayRef{Name: "gw"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"t-b", "t-a", "t-c"}
+	if got, err := s.ListTaskNamesByWorkspace(ctx, "ns", "ws", 0); err != nil || !slices.Equal(got, want) {
+		t.Errorf("ListTaskNamesByWorkspace = %v, %v; want %v", got, err, want)
+	}
+	if got, err := s.ListTaskNamesByGateway(ctx, "ns", "gw", 2); err != nil || !slices.Equal(got, want[:2]) {
+		t.Errorf("ListTaskNamesByGateway(limit=2) = %v, %v; want %v", got, err, want[:2])
 	}
 }

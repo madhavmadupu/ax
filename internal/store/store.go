@@ -28,6 +28,12 @@ var (
 // TODO(jbd): Better pagination.
 
 // Store defines the storage interface for AX resources.
+//
+// List methods, including ListTaskNamesByWorkspace and ListTaskNamesByGateway,
+// return resources most recently saved first, with ties broken by atespace and
+// then name. Saving a Workspace, Gateway, or Model moves it to the front;
+// saving a Task that already exists does not move it, and neither does a status
+// update. Every implementation must return the same order.
 type Store interface {
 	SaveTask(ctx context.Context, task *v1alpha1.Task) error
 	GetTask(ctx context.Context, atespace, name string) (*v1alpha1.Task, error)
