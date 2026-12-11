@@ -221,7 +221,11 @@ func (s *Server) CreateTask(ctx context.Context, req *v1alpha1.CreateTaskRequest
 	// A task without a profile runs its Workspace's; there is no default
 	// image to fall back to.
 	if !apivalidation.ProfileNamesImage(task.GetSpec().GetProfile()) && !apivalidation.ProfileNamesImage(workspace.GetSpec().GetProfile()) {
-		return nil, status.Errorf(codes.InvalidArgument, "spec.profile: image or ateTemplate.name is required because workspace %q sets no spec.profile", task.GetSpec().GetWorkspace().GetName())
+		wsName := task.GetSpec().GetWorkspace().GetName()
+		if wsName == "" {
+			return nil, status.Error(codes.InvalidArgument, "spec.profile: image or ateTemplate.name is required because the task sets no profile and no workspace is bound to provide one")
+		}
+		return nil, status.Errorf(codes.InvalidArgument, "spec.profile: image or ateTemplate.name is required because workspace %q sets no spec.profile", wsName)
 	}
 	// A task gets its Gateway's rules when it is created, so the Gateway must
 	// already exist.

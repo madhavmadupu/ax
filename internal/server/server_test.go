@@ -1725,6 +1725,45 @@ func TestCreateTask_InheritsWorkspaceProfile(t *testing.T) {
 	}
 }
 
+// A task with no profile gets an error naming why: the unbound case must not
+// name an empty workspace, and the bound case names the workspace.
+func TestCreateTask_ProfileRequiredMessage(t *testing.T) {
+	st := memory.NewStore()
+	srv := server.NewServer(st, newTestTaskManager(substratetest.NewServer(t)))
+	ctx := t.Context()
+	if err := st.SaveWorkspace(ctx, &v1alpha1.Workspace{
+		Metadata: &v1alpha1.ObjectMeta{Name: "ws-no-profile", Atespace: "default"},
+		Spec:     &v1alpha1.WorkspaceSpec{},
+	}); err != nil {
+		t.Fatalf("SaveWorkspace: %v", err)
+	}
+	for _, tc := range []struct {
+		name    string
+		spec    *v1alpha1.TaskSpec
+		want    string
+		notWant string
+	}{
+		{name: "no workspace", spec: &v1alpha1.TaskSpec{}, want: "spec.profile", notWant: `workspace ""`},
+		{name: "workspace without profile", spec: &v1alpha1.TaskSpec{Workspace: &v1alpha1.WorkspaceRef{Name: "ws-no-profile"}}, want: `workspace "ws-no-profile" sets no spec.profile`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := srv.CreateTask(ctx, &v1alpha1.CreateTaskRequest{Task: &v1alpha1.Task{
+				Metadata: &v1alpha1.ObjectMeta{Name: "t"},
+				Spec:     tc.spec,
+			}})
+			if status.Code(err) != codes.InvalidArgument {
+				t.Fatalf("code = %v, want InvalidArgument (err %v)", status.Code(err), err)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error %q does not contain %q", err, tc.want)
+			}
+			if tc.notWant != "" && strings.Contains(err.Error(), tc.notWant) {
+				t.Errorf("error %q must not contain %q", err, tc.notWant)
+			}
+		})
+	}
+}
+
 func TestServer_ActorUIDIsLiveAndNotStored(t *testing.T) {
 	st := memory.NewStore()
 	sub := substratetest.NewServer(t)
