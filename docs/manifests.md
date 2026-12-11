@@ -109,6 +109,8 @@ Substrate sizes sandboxes by limits alone, so `spec.profile.resources.requests` 
 
 The control plane does not interpret `spec.config`; its schema belongs to the runner. `ax apply` only rejects a config that is not an object or whose JSON encoding exceeds 16 KiB. The whole task, config included, must also stay under 31 KiB once encoded as YAML, because it reaches the runner in a single environment variable and Substrate caps each value at 32 KiB. Numbers are stored as JSON numbers (double precision), so quote large integers or IDs that must survive exactly. Like the rest of the spec, the config is immutable once the task is created: changing it means creating a new task.
 
+Unquoted dates and timestamps such as `2026-12-11` or `2026-12-11 10:00:00` stay as the text you wrote, in `spec.config`, `spec.env` and every other string field, instead of being rewritten as `2026-12-11T00:00:00Z`. Values that look like numbers or booleans, such as `1.10` (read as `1.1`), `True` or `yes`, are not protected the same way, so quote them in string fields like `spec.env[].value`.
+
 `spec.config` is stored in plain text and shown by `ax get task` and `ax describe task`, so don't put credentials in it. Use secrets instead, for example `Model.spec.secretKey`.
 
 Inside the task, the command can read its config through the metadata server:

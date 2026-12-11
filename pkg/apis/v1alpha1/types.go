@@ -194,7 +194,7 @@ func UnmarshalYAMLLenient(value *yaml.Node, m proto.Message) error {
 
 func unmarshalYAMLWith(value *yaml.Node, m proto.Message, normalize normalizer, opts protojson.UnmarshalOptions) error {
 	var doc any
-	if err := value.Decode(&doc); err != nil {
+	if err := keepTimestampsAsText(value).Decode(&doc); err != nil {
 		return err
 	}
 	if obj, ok := doc.(map[string]any); ok && normalize != nil {
@@ -205,6 +205,39 @@ func unmarshalYAMLWith(value *yaml.Node, m proto.Message, normalize normalizer, 
 		return fmt.Errorf("converting yaml to json: %w", err)
 	}
 	return opts.Unmarshal(data, m)
+}
+
+// keepTimestampsAsText returns a copy of the node tree in which every scalar
+// YAML would read as a timestamp (for example a bare 2026-12-11) is tagged as a
+// string. Decoding into any would otherwise turn it into a time.Time, which
+// encoding/json renders as RFC 3339 and so changes the text the user wrote.
+// Proto Timestamp fields still parse, because protojson reads them from
+// strings. The input is not modified, and anchors keep sharing one clone with
+// their aliases.
+func keepTimestampsAsText(n *yaml.Node) *yaml.Node {
+	return cloneTimestampsAsText(n, map[*yaml.Node]*yaml.Node{})
+}
+
+func cloneTimestampsAsText(n *yaml.Node, seen map[*yaml.Node]*yaml.Node) *yaml.Node {
+	if n == nil {
+		return nil
+	}
+	if c, ok := seen[n]; ok {
+		return c
+	}
+	c := *n
+	seen[n] = &c
+	if n.Kind == yaml.ScalarNode && n.ShortTag() == "!!timestamp" {
+		c.Tag = "!!str"
+	}
+	if n.Content != nil {
+		c.Content = make([]*yaml.Node, len(n.Content))
+		for i, child := range n.Content {
+			c.Content[i] = cloneTimestampsAsText(child, seen)
+		}
+	}
+	c.Alias = cloneTimestampsAsText(n.Alias, seen)
+	return &c
 }
 
 // jsonToYAMLNode converts a JSON document into a yaml.Node tree, preserving

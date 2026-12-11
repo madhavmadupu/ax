@@ -738,3 +738,235 @@ spec:
 		t.Errorf("gateway round trip changed:\n%s", out)
 	}
 }
+
+func envValues(t *testing.T, task *v1alpha1.Task) map[string]string {
+	t.Helper()
+	got := map[string]string{}
+	for _, e := range task.GetSpec().GetEnv() {
+		got[e.GetName()] = e.GetValue()
+	}
+	return got
+}
+
+func TestTask_Env_DatesKeptVerbatim(t *testing.T) {
+	cases := []struct {
+		name  string
+		yaml  string // the YAML scalar as written
+		want  string
+		quote bool
+	}{
+		{name: "date", yaml: "2026-12-11", want: "2026-12-11"},
+		{name: "datetime space", yaml: "2026-12-11 10:00:00", want: "2026-12-11 10:00:00"},
+		{name: "fractional zulu", yaml: "2026-12-11T10:00:00.50Z", want: "2026-12-11T10:00:00.50Z"},
+		{name: "offset", yaml: "2026-12-11T10:00:00+02:00", want: "2026-12-11T10:00:00+02:00"},
+		{name: "date quoted", yaml: `"2026-12-11"`, want: "2026-12-11"},
+		{name: "datetime quoted", yaml: `"2026-12-11 10:00:00"`, want: "2026-12-11 10:00:00"},
+		{name: "fractional quoted", yaml: `"2026-12-11T10:00:00.50Z"`, want: "2026-12-11T10:00:00.50Z"},
+		{name: "offset quoted", yaml: `"2026-12-11T10:00:00+02:00"`, want: "2026-12-11T10:00:00+02:00"},
+		// Not timestamps: behaviour is unchanged, so unquoted these are
+		// rejected or normalised by YAML exactly as before.
+		{name: "quoted float-like", yaml: `"1.10"`, want: "1.10"},
+		{name: "quoted True", yaml: `"True"`, want: "True"},
+		{name: "quoted yes", yaml: `"yes"`, want: "yes"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			src := "metadata:\n  name: t\nspec:\n  profile:\n    image: img\n  env:\n    - name: D\n      value: " + tc.yaml + "\n"
+			var task v1alpha1.Task
+			if err := yaml.Unmarshal([]byte(src), &task); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			if got := envValues(t, &task)["D"]; got != tc.want {
+				t.Errorf("env D = %q, want %q", got, tc.want)
+			}
+		})
+	}
+
+	// Unquoted numbers and booleans are still read by YAML as non-strings, which
+	// a string field rejects, as before. Only timestamps are kept as text.
+	for _, bare := range []string{"1.10", "True", "yes"} {
+		src := "metadata:\n  name: t\nspec:\n  profile:\n    image: img\n  env:\n    - name: D\n      value: " + bare + "\n"
+		var task v1alpha1.Task
+		err := yaml.Unmarshal([]byte(src), &task)
+		if err == nil {
+			// yes is a plain string under YAML 1.2, which yaml.v3 follows.
+			if got := envValues(t, &task)["D"]; bare != "yes" || got != "yes" {
+				t.Errorf("bare %s: env D = %q, want rejection (or yes as text)", bare, got)
+			}
+		}
+	}
+}
+
+const datesConfigYAML = `
+metadata:
+  name: t
+spec:
+  profile:
+    image: img
+  config:
+    plain: 2026-12-11
+    nested:
+      when: 2026-12-11 10:00:00
+      deeper:
+        at: 2026-12-11T10:00:00.50Z
+    list:
+      - 2026-12-11
+      - 2026-12-11T10:00:00+02:00
+      - [2026-01-02, {k: 2026-01-03}]
+    flow: {a: 2026-12-11, b: [2026-12-12]}
+    2026-12-11: keyed
+    base: &d 2026-12-11
+    again: *d
+    anchored: &m
+      when: 2026-12-11
+    merged: *m
+`
+
+func TestTask_Config_DatesNested(t *testing.T) {
+	var task v1alpha1.Task
+	if err := yaml.Unmarshal([]byte(datesConfigYAML), &task); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]any{
+		"plain": "2026-12-11",
+		"nested": map[string]any{
+			"when":   "2026-12-11 10:00:00",
+			"deeper": map[string]any{"at": "2026-12-11T10:00:00.50Z"},
+		},
+		"list": []any{
+			"2026-12-11",
+			"2026-12-11T10:00:00+02:00",
+			[]any{"2026-01-02", map[string]any{"k": "2026-01-03"}},
+		},
+		"flow":       map[string]any{"a": "2026-12-11", "b": []any{"2026-12-12"}},
+		"2026-12-11": "keyed",
+		"base":       "2026-12-11",
+		"again":      "2026-12-11",
+		"anchored":   map[string]any{"when": "2026-12-11"},
+		"merged":     map[string]any{"when": "2026-12-11"},
+	}
+	if got := task.GetSpec().GetConfig().AsMap(); !proto.Equal(task.GetSpec().GetConfig(), mustStruct(t, want)) {
+		t.Fatalf("config = %v, want %v", got, want)
+	}
+}
+
+func TestTask_Dates_RoundTrip(t *testing.T) {
+	src := `
+metadata:
+  name: t
+spec:
+  profile:
+    image: img
+  env:
+    - name: A
+      value: 2026-12-11
+    - name: B
+      value: 2026-12-11T10:00:00.00Z
+    - name: C
+      value: 2026-12-11 10:00:00
+  config:
+    d: 2026-12-11
+    frac: 2026-12-11T10:00:00.0Z
+    list: [2026-12-11, 2026-12-12 01:02:03]
+`
+	var first v1alpha1.Task
+	if err := yaml.Unmarshal([]byte(src), &first); err != nil {
+		t.Fatal(err)
+	}
+	out, err := yaml.Marshal(&first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var second v1alpha1.Task
+	if err := yaml.Unmarshal(out, &second); err != nil {
+		t.Fatalf("unmarshal: %v\n%s", err, out)
+	}
+	if !proto.Equal(&first, &second) {
+		t.Errorf("round trip changed the task\n%s", out)
+	}
+	wantEnv := map[string]string{"A": "2026-12-11", "B": "2026-12-11T10:00:00.00Z", "C": "2026-12-11 10:00:00"}
+	for name, want := range wantEnv {
+		if got := envValues(t, &second)[name]; got != want {
+			t.Errorf("env %s = %q, want %q\n%s", name, got, want, out)
+		}
+	}
+	cfg := second.GetSpec().GetConfig().AsMap()
+	if cfg["d"] != "2026-12-11" || cfg["frac"] != "2026-12-11T10:00:00.0Z" {
+		t.Errorf("config = %v\n%s", cfg, out)
+	}
+	if l := cfg["list"].([]any); l[0] != "2026-12-11" || l[1] != "2026-12-12 01:02:03" {
+		t.Errorf("config list = %v\n%s", l, out)
+	}
+}
+
+func TestUnmarshalYAMLLenient_Dates(t *testing.T) {
+	src := "metadata:\n  name: t\nspec:\n  profile:\n    image: img\n  futureField: 1\n  env:\n    - name: D\n      value: 2026-12-11\n"
+	var node yaml.Node
+	if err := yaml.Unmarshal([]byte(src), &node); err != nil {
+		t.Fatal(err)
+	}
+	var task v1alpha1.Task
+	if err := v1alpha1.UnmarshalYAMLLenient(&node, &task); err != nil {
+		t.Fatal(err)
+	}
+	if got := envValues(t, &task)["D"]; got != "2026-12-11" {
+		t.Errorf("env D = %q, want 2026-12-11", got)
+	}
+}
+
+func TestTask_Timestamps_StillParse_AndNodeUntouched(t *testing.T) {
+	src := "metadata:\n  name: t\n  createTime: 2026-09-19T12:00:00Z\n  updateTime: 2026-09-20T12:30:00.5Z\nspec:\n  profile:\n    image: img\n  env:\n    - name: D\n      value: 2026-12-11\n"
+	var node yaml.Node
+	if err := yaml.Unmarshal([]byte(src), &node); err != nil {
+		t.Fatal(err)
+	}
+	var before yaml.Node
+	if err := yaml.Unmarshal([]byte(src), &before); err != nil {
+		t.Fatal(err)
+	}
+
+	var task v1alpha1.Task
+	if err := node.Decode(&task); err != nil {
+		t.Fatal(err)
+	}
+	want := time.Date(2026, 9, 19, 12, 0, 0, 0, time.UTC)
+	if got := task.GetMetadata().GetCreateTime().AsTime(); !got.Equal(want) {
+		t.Errorf("createTime = %v, want %v", got, want)
+	}
+	wantUpdate := time.Date(2026, 9, 20, 12, 30, 0, 500_000_000, time.UTC)
+	if got := task.GetMetadata().GetUpdateTime().AsTime(); !got.Equal(wantUpdate) {
+		t.Errorf("updateTime = %v, want %v", got, wantUpdate)
+	}
+
+	// Decoding must not retag the caller's nodes.
+	var walk func(a, b *yaml.Node)
+	walk = func(a, b *yaml.Node) {
+		if a.Tag != b.Tag || a.Value != b.Value || a.Kind != b.Kind || len(a.Content) != len(b.Content) {
+			t.Fatalf("node mutated: %q/%q -> %q/%q", b.Tag, b.Value, a.Tag, a.Value)
+		}
+		for i := range a.Content {
+			walk(a.Content[i], b.Content[i])
+		}
+	}
+	walk(&node, &before)
+}
+
+func TestWorkspaceAndModel_DatesKeptVerbatim(t *testing.T) {
+	var ws v1alpha1.Workspace
+	wsSrc := "metadata:\n  name: ws\nspec:\n  setup:\n    commands:\n      - 2026-12-11\n"
+	if err := yaml.Unmarshal([]byte(wsSrc), &ws); err != nil {
+		t.Fatal(err)
+	}
+	if got := ws.GetSpec().GetSetup().GetCommands(); len(got) != 1 || got[0] != "2026-12-11" {
+		t.Errorf("setup commands = %q, want [2026-12-11]", got)
+	}
+
+	var m v1alpha1.Model
+	mSrc := "metadata:\n  name: m\nspec:\n  provider: google\n  parameters:\n    cutoff: 2026-12-11\n"
+	if err := yaml.Unmarshal([]byte(mSrc), &m); err != nil {
+		t.Fatal(err)
+	}
+	if got := m.GetSpec().GetParameters().AsMap()["cutoff"]; got != "2026-12-11" {
+		t.Errorf("parameters.cutoff = %v, want 2026-12-11", got)
+	}
+}
