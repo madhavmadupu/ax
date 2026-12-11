@@ -18,6 +18,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/ax/pkg/apis/v1alpha1"
 	"google.golang.org/grpc"
@@ -31,6 +32,31 @@ type mockAXClient struct {
 	createTaskFn      func(ctx context.Context, in *v1alpha1.CreateTaskRequest, opts ...grpc.CallOption) (*v1alpha1.Task, error)
 	getWorkspaceFn    func(ctx context.Context, in *v1alpha1.GetWorkspaceRequest, opts ...grpc.CallOption) (*v1alpha1.Workspace, error)
 	createWorkspaceFn func(ctx context.Context, in *v1alpha1.CreateWorkspaceRequest, opts ...grpc.CallOption) (*v1alpha1.Workspace, error)
+	getGatewayFn      func(ctx context.Context, in *v1alpha1.GetGatewayRequest, opts ...grpc.CallOption) (*v1alpha1.Gateway, error)
+	createGatewayFn   func(ctx context.Context, in *v1alpha1.CreateGatewayRequest, opts ...grpc.CallOption) (*v1alpha1.Gateway, error)
+	updateGatewayFn   func(ctx context.Context, in *v1alpha1.UpdateGatewayRequest, opts ...grpc.CallOption) (*v1alpha1.Gateway, error)
+	getModelFn        func(ctx context.Context, in *v1alpha1.GetModelRequest, opts ...grpc.CallOption) (*v1alpha1.Model, error)
+	updateModelFn     func(ctx context.Context, in *v1alpha1.UpdateModelRequest, opts ...grpc.CallOption) (*v1alpha1.Model, error)
+}
+
+func (m *mockAXClient) GetGateway(ctx context.Context, in *v1alpha1.GetGatewayRequest, opts ...grpc.CallOption) (*v1alpha1.Gateway, error) {
+	return m.getGatewayFn(ctx, in, opts...)
+}
+
+func (m *mockAXClient) CreateGateway(ctx context.Context, in *v1alpha1.CreateGatewayRequest, opts ...grpc.CallOption) (*v1alpha1.Gateway, error) {
+	return m.createGatewayFn(ctx, in, opts...)
+}
+
+func (m *mockAXClient) UpdateGateway(ctx context.Context, in *v1alpha1.UpdateGatewayRequest, opts ...grpc.CallOption) (*v1alpha1.Gateway, error) {
+	return m.updateGatewayFn(ctx, in, opts...)
+}
+
+func (m *mockAXClient) GetModel(ctx context.Context, in *v1alpha1.GetModelRequest, opts ...grpc.CallOption) (*v1alpha1.Model, error) {
+	return m.getModelFn(ctx, in, opts...)
+}
+
+func (m *mockAXClient) UpdateModel(ctx context.Context, in *v1alpha1.UpdateModelRequest, opts ...grpc.CallOption) (*v1alpha1.Model, error) {
+	return m.updateModelFn(ctx, in, opts...)
 }
 
 func (m *mockAXClient) CreateTask(ctx context.Context, in *v1alpha1.CreateTaskRequest, opts ...grpc.CallOption) (*v1alpha1.Task, error) {
@@ -251,5 +277,187 @@ func TestPrintWorkspaceRow(t *testing.T) {
 	want := "empty-phase\tdefault\t-\t0\t0\nready-ws\tprod\tReady\t1\t2\n"
 	if got := buf.String(); got != want {
 		t.Errorf("printWorkspaceRow() =\n%q\nwant:\n%q", got, want)
+	}
+}
+
+func decodeDoc(t *testing.T, manifest string) *yaml.Node {
+	t.Helper()
+	var node yaml.Node
+	if err := yaml.Unmarshal([]byte(manifest), &node); err != nil {
+		t.Fatalf("yaml.Unmarshal() failed: %v", err)
+	}
+	return node.Content[0]
+}
+
+const (
+	gatewayManifest = `
+apiVersion: ax.io/v1alpha1
+kind: Gateway
+metadata:
+  name: gw
+  atespace: default
+spec: {}
+`
+	modelManifest = `
+apiVersion: ax.io/v1alpha1
+kind: Model
+metadata:
+  name: mdl
+  atespace: default
+spec: {}
+`
+	workspaceManifest = `
+apiVersion: ax.io/v1alpha1
+kind: Workspace
+metadata:
+  name: ws
+  atespace: default
+spec: {}
+`
+)
+
+func TestApplyDocument_Gateway(t *testing.T) {
+	notFound := func(context.Context, *v1alpha1.GetGatewayRequest, ...grpc.CallOption) (*v1alpha1.Gateway, error) {
+		return nil, status.Error(codes.NotFound, "not found")
+	}
+	t.Run("create", func(t *testing.T) {
+		client := &mockAXClient{
+			getGatewayFn: notFound,
+			createGatewayFn: func(_ context.Context, in *v1alpha1.CreateGatewayRequest, _ ...grpc.CallOption) (*v1alpha1.Gateway, error) {
+				return in.GetGateway(), nil
+			},
+		}
+		kind, name, outcome, err := applyDocument(t.Context(), client, decodeDoc(t, gatewayManifest), nil)
+		if err != nil || kind != "Gateway" || name != "gw" || outcome != "created" {
+			t.Fatalf("applyDocument() = (%q, %q, %q, %v), want (Gateway, gw, created, nil)", kind, name, outcome, err)
+		}
+	})
+	t.Run("update", func(t *testing.T) {
+		client := &mockAXClient{
+			getGatewayFn: func(context.Context, *v1alpha1.GetGatewayRequest, ...grpc.CallOption) (*v1alpha1.Gateway, error) {
+				return &v1alpha1.Gateway{Spec: &v1alpha1.GatewaySpec{}}, nil
+			},
+			updateGatewayFn: func(_ context.Context, in *v1alpha1.UpdateGatewayRequest, _ ...grpc.CallOption) (*v1alpha1.Gateway, error) {
+				return in.GetGateway(), nil
+			},
+		}
+		_, name, _, err := applyDocument(t.Context(), client, decodeDoc(t, gatewayManifest), nil)
+		if err != nil || name != "gw" {
+			t.Fatalf("applyDocument() = (%q, %v), want (gw, nil)", name, err)
+		}
+	})
+}
+
+func TestApplyDocument_Model(t *testing.T) {
+	client := &mockAXClient{
+		getModelFn: func(context.Context, *v1alpha1.GetModelRequest, ...grpc.CallOption) (*v1alpha1.Model, error) {
+			return nil, status.Error(codes.NotFound, "not found")
+		},
+		updateModelFn: func(_ context.Context, in *v1alpha1.UpdateModelRequest, _ ...grpc.CallOption) (*v1alpha1.Model, error) {
+			return in.GetModel(), nil
+		},
+	}
+	kind, name, outcome, err := applyDocument(t.Context(), client, decodeDoc(t, modelManifest), nil)
+	if err != nil || kind != "Model" || name != "mdl" || outcome != "created" {
+		t.Fatalf("applyDocument() = (%q, %q, %q, %v), want (Model, mdl, created, nil)", kind, name, outcome, err)
+	}
+}
+
+// sleepCtx waits for d or until ctx is done, returning ctx's error in the latter case.
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	select {
+	case <-time.After(d):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func multiDocClient(slow time.Duration) *mockAXClient {
+	notFoundWS := status.Error(codes.NotFound, "not found")
+	return &mockAXClient{
+		getWorkspaceFn: func(ctx context.Context, _ *v1alpha1.GetWorkspaceRequest, _ ...grpc.CallOption) (*v1alpha1.Workspace, error) {
+			if err := sleepCtx(ctx, slow); err != nil {
+				return nil, err
+			}
+			return nil, notFoundWS
+		},
+		createWorkspaceFn: func(_ context.Context, in *v1alpha1.CreateWorkspaceRequest, _ ...grpc.CallOption) (*v1alpha1.Workspace, error) {
+			return in.GetWorkspace(), nil
+		},
+		getGatewayFn: func(ctx context.Context, _ *v1alpha1.GetGatewayRequest, _ ...grpc.CallOption) (*v1alpha1.Gateway, error) {
+			if err := sleepCtx(ctx, slow); err != nil {
+				return nil, err
+			}
+			return nil, status.Error(codes.NotFound, "not found")
+		},
+		createGatewayFn: func(ctx context.Context, in *v1alpha1.CreateGatewayRequest, _ ...grpc.CallOption) (*v1alpha1.Gateway, error) {
+			return in.GetGateway(), ctx.Err()
+		},
+		getModelFn: func(ctx context.Context, _ *v1alpha1.GetModelRequest, _ ...grpc.CallOption) (*v1alpha1.Model, error) {
+			if err := sleepCtx(ctx, slow); err != nil {
+				return nil, err
+			}
+			return nil, status.Error(codes.NotFound, "not found")
+		},
+		updateModelFn: func(ctx context.Context, in *v1alpha1.UpdateModelRequest, _ ...grpc.CallOption) (*v1alpha1.Model, error) {
+			return in.GetModel(), ctx.Err()
+		},
+	}
+}
+
+// Each document's lookups take 150ms against a 250ms per-document timeout, so
+// the three documents together (450ms) only succeed if each gets a fresh deadline.
+func TestApplyManifest_FreshTimeoutPerDocument(t *testing.T) {
+	manifest := workspaceManifest + "---" + gatewayManifest + "---" + modelManifest
+	var out strings.Builder
+	err := applyManifest(multiDocClient(150*time.Millisecond), []byte(manifest), nil, 250*time.Millisecond, &out)
+	if err != nil {
+		t.Fatalf("applyManifest() failed: %v", err)
+	}
+	want := "workspace.ax.io/ws created\ngateway.ax.io/gw created\nmodel.ax.io/mdl created\n"
+	if out.String() != want {
+		t.Errorf("output = %q, want %q", out.String(), want)
+	}
+}
+
+func TestApplyManifest_WorkspaceCreateKeepsLifecycleDeadline(t *testing.T) {
+	client := multiDocClient(0)
+	client.createWorkspaceFn = func(ctx context.Context, in *v1alpha1.CreateWorkspaceRequest, _ ...grpc.CallOption) (*v1alpha1.Workspace, error) {
+		deadline, ok := ctx.Deadline()
+		if !ok {
+			t.Error("CreateWorkspace context has no deadline")
+			return in.GetWorkspace(), nil
+		}
+		if remaining := time.Until(deadline); remaining < lifecycleRPCTimeout-time.Minute || remaining > lifecycleRPCTimeout {
+			t.Errorf("CreateWorkspace deadline in %v, want about %v", remaining, lifecycleRPCTimeout)
+		}
+		return in.GetWorkspace(), nil
+	}
+	if err := applyManifest(client, []byte(workspaceManifest), nil, applyRPCTimeout, &strings.Builder{}); err != nil {
+		t.Fatalf("applyManifest() failed: %v", err)
+	}
+}
+
+func TestApplyManifest_ErrorStopsLoop(t *testing.T) {
+	client := multiDocClient(0)
+	client.createWorkspaceFn = func(context.Context, *v1alpha1.CreateWorkspaceRequest, ...grpc.CallOption) (*v1alpha1.Workspace, error) {
+		return nil, status.Error(codes.Internal, "boom")
+	}
+	gatewayCalled := false
+	client.getGatewayFn = func(context.Context, *v1alpha1.GetGatewayRequest, ...grpc.CallOption) (*v1alpha1.Gateway, error) {
+		gatewayCalled = true
+		return nil, status.Error(codes.NotFound, "not found")
+	}
+	var out strings.Builder
+	err := applyManifest(client, []byte(workspaceManifest+"---"+gatewayManifest), nil, time.Second, &out)
+	if err == nil || !strings.Contains(err.Error(), "applying document 1") || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("applyManifest() error = %v, want document 1 boom error", err)
+	}
+	if gatewayCalled {
+		t.Error("second document was applied after the first failed")
+	}
+	if out.Len() != 0 {
+		t.Errorf("output = %q, want empty", out.String())
 	}
 }

@@ -312,11 +312,18 @@ func runApply(serverURL string, atespace *string, args []string) error {
 	}
 	defer conn.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
+	return applyManifest(client, data, atespace, applyRPCTimeout, os.Stdout)
+}
 
-	// Manifests are parsed here and submitted one resource at a time through the
-	// typed RPCs; the server never sees raw YAML.
+// applyRPCTimeout bounds the RPCs of a single document in ax apply. Each
+// document gets a fresh deadline so one slow resource cannot expire the
+// context of the documents after it.
+const applyRPCTimeout = 30 * time.Second
+
+// applyManifest applies each document of a multi-document manifest in order,
+// stopping at the first error. Manifests are parsed here and submitted one
+// resource at a time through the typed RPCs; the server never sees raw YAML.
+func applyManifest(client v1alpha1.AXClient, data []byte, atespace *string, timeout time.Duration, out io.Writer) error {
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	for docIndex := 1; ; docIndex++ {
 		var doc yaml.Node
@@ -337,11 +344,13 @@ func runApply(serverURL string, atespace *string, args []string) error {
 			}
 		}
 
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		kind, name, outcome, err := applyDocument(ctx, client, &doc, atespace)
+		cancel()
 		if err != nil {
 			return fmt.Errorf("applying document %d: %w", docIndex, err)
 		}
-		fmt.Printf("%s.ax.io/%s %s\n", strings.ToLower(kind), name, outcome)
+		fmt.Fprintf(out, "%s.ax.io/%s %s\n", strings.ToLower(kind), name, outcome)
 	}
 }
 
