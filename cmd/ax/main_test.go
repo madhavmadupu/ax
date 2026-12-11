@@ -658,6 +658,11 @@ func TestParseGlobalArgs(t *testing.T) {
 			want: globalArgs{cmd: "get", args: []string{"tasks"}, atespace: "default", namespace: "ax-system", trace: true},
 		},
 		{
+			name: "-A is not a global flag and stays in args",
+			args: []string{"get", "tasks", "-A"},
+			want: globalArgs{cmd: "get", args: []string{"tasks", "-A"}, atespace: "default", namespace: "ax-system"},
+		},
+		{
 			name: "trace after -- belongs to the remote command",
 			args: []string{"ssh", "task123", "--", "app", "--trace"},
 			want: globalArgs{cmd: "ssh", args: []string{"task123", "--", "app", "--trace"}, atespace: "default", namespace: "ax-system"},
@@ -817,5 +822,88 @@ func TestRunDescribeShowsLiveActorUID(t *testing.T) {
 				t.Errorf("describe output has no Actor UID %q:\n%s", want, data)
 			}
 		})
+	}
+}
+
+// unreachableServer is an address nothing listens on; the tests below expect to
+// fail before any connection is attempted.
+const unreachableServer = "127.0.0.1:1"
+
+func TestRunGetRejectsUnknownFlags(t *testing.T) {
+	for _, args := range [][]string{
+		{"tasks", "-A"},
+		{"tasks", "--all-namespaces"},
+		{"tasks", "-o", "json"},
+		{"task", "-A"},
+		{"-A", "tasks"},
+	} {
+		err := runGet(unreachableServer, "default", args)
+		if err == nil || !strings.Contains(err.Error(), "unknown flag") {
+			t.Errorf("runGet(%q) error = %v, want unknown flag error", args, err)
+		}
+	}
+}
+
+func TestRunDescribeRejectsUnknownFlags(t *testing.T) {
+	err := runDescribe(unreachableServer, "default", []string{"task", "-A"})
+	if err == nil || !strings.Contains(err.Error(), "unknown flag") {
+		t.Errorf("error = %v, want unknown flag error", err)
+	}
+}
+
+func TestRunDescribeUnknownKind(t *testing.T) {
+	err := runDescribe(unreachableServer, "default", []string{"bogus", "name"})
+	if err == nil || !strings.Contains(err.Error(), "unsupported kind") {
+		t.Errorf("error = %v, want unsupported kind error", err)
+	}
+}
+
+func TestRunDescribeKindAliases(t *testing.T) {
+	const atespace = "test-space"
+	s := memory.NewStore()
+	meta := &v1alpha1.ObjectMeta{Name: "target", Atespace: atespace}
+	ctx := context.Background()
+	if err := s.SaveTask(ctx, &v1alpha1.Task{Metadata: meta}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveWorkspace(ctx, &v1alpha1.Workspace{Metadata: meta}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveGateway(ctx, &v1alpha1.Gateway{Metadata: meta}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveModel(ctx, &v1alpha1.Model{Metadata: meta}); err != nil {
+		t.Fatal(err)
+	}
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := server.NewServer(s, newTestTaskManager(substratetest.NewServer(t))).GRPCServer()
+	t.Cleanup(srv.Stop)
+	go func() { _ = srv.Serve(listener) }()
+
+	stdout := os.Stdout
+	devNull, err := os.OpenFile(os.DevNull, os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = devNull
+	t.Cleanup(func() {
+		os.Stdout = stdout
+		_ = devNull.Close()
+	})
+
+	for _, kind := range []string{"task", "tasks", "Task", "workspace", "workspaces", "gateway", "gateways", "model", "models"} {
+		if err := runDescribe(listener.Addr().String(), atespace, []string{kind, "target"}); err != nil {
+			t.Errorf("describe %s target: %v", kind, err)
+		}
+		if err := runDescribe(listener.Addr().String(), atespace, []string{kind, "--", "target"}); err != nil {
+			t.Errorf("describe %s -- target: %v", kind, err)
+		}
+		if err := runDescribe(listener.Addr().String(), atespace, []string{kind, "missing"}); err == nil {
+			t.Errorf("describe %s missing: want error", kind)
+		}
 	}
 }

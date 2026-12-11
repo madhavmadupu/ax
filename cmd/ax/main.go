@@ -487,7 +487,29 @@ func listAll[T any](list func(pageToken string) (page []T, nextPageToken string,
 	}
 }
 
+// rejectDashArgs drops a bare "--" (end-of-flags separator) from args and
+// rejects any other argument starting with "-". Resource names are DNS-1123
+// style and can never start with a dash, so such an argument is an unsupported
+// flag (for example `ax get tasks -A`) that must not be mistaken for a name.
+func rejectDashArgs(cmd string, args []string) ([]string, error) {
+	out := make([]string, 0, len(args))
+	for _, a := range args {
+		if a == "--" {
+			continue
+		}
+		if strings.HasPrefix(a, "-") {
+			return nil, fmt.Errorf("unknown flag %q for 'ax %s'", a, cmd)
+		}
+		out = append(out, a)
+	}
+	return out, nil
+}
+
 func runGet(serverURL, atespace string, args []string) error {
+	args, err := rejectDashArgs("get", args)
+	if err != nil {
+		return err
+	}
 	if len(args) == 0 {
 		return fmt.Errorf("specify resource to get (e.g. 'ax get tasks' or 'ax get task <name>')")
 	}
@@ -646,10 +668,17 @@ func runGet(serverURL, atespace string, args []string) error {
 }
 
 func runDescribe(serverURL, atespace string, args []string) error {
+	args, err := rejectDashArgs("describe", args)
+	if err != nil {
+		return err
+	}
 	if len(args) < 2 {
 		return fmt.Errorf("usage: ax describe <task|workspace|gateway|model> <name>")
 	}
-	kind := strings.ToLower(args[0])
+	kind, err := normalizeKind(args[0])
+	if err != nil {
+		return err
+	}
 	name := args[1]
 
 	client, conn, err := getAXClient(serverURL)
@@ -661,7 +690,7 @@ func runDescribe(serverURL, atespace string, args []string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
-	if kind == "model" || kind == "models" {
+	if kind == v1alpha1.KindModel {
 		m, err := client.GetModel(ctx, &v1alpha1.GetModelRequest{Atespace: atespace, Name: name})
 		if err != nil {
 			return fmt.Errorf("getting model %q: %w", name, err)
@@ -702,7 +731,7 @@ func runDescribe(serverURL, atespace string, args []string) error {
 		return nil
 	}
 
-	if kind == "gateway" || kind == "gateways" {
+	if kind == v1alpha1.KindGateway {
 		gw, err := client.GetGateway(ctx, &v1alpha1.GetGatewayRequest{Atespace: atespace, Name: name})
 		if err != nil {
 			return fmt.Errorf("getting gateway %q: %w", name, err)
@@ -735,7 +764,7 @@ func runDescribe(serverURL, atespace string, args []string) error {
 		return nil
 	}
 
-	if kind == "workspace" || kind == "workspaces" {
+	if kind == v1alpha1.KindWorkspace {
 		ws, err := client.GetWorkspace(ctx, &v1alpha1.GetWorkspaceRequest{Atespace: atespace, Name: name})
 		if err != nil {
 			return fmt.Errorf("getting workspace %q: %w", name, err)
