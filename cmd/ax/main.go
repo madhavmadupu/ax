@@ -17,6 +17,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -38,6 +39,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 	"gopkg.in/yaml.v3"
 )
@@ -250,13 +252,13 @@ Usage:
 
 Available Commands:
   apply -f <file|url>     Apply resources (tasks, workspaces, gateways, models) from a file, URL, or stdin
-  get tasks               List tasks
+  get tasks [-o json|yaml] List tasks
   get task <name>         Get a specific task
-  get workspaces          List workspaces
+  get workspaces [-o json|yaml] List workspaces
   get workspace <name>    Get a specific workspace
-  get gateways            List gateways
+  get gateways [-o json|yaml] List gateways
   get gateway <name>      Get a specific gateway
-  get models              List models
+  get models [-o json|yaml] List models
   get model <name>        Get a specific model
   describe task <name>    Show detailed information about a task
   describe workspace <name> Show detailed information about a workspace
@@ -487,7 +489,82 @@ func listAll[T any](list func(pageToken string) (page []T, nextPageToken string,
 	}
 }
 
+// parseGetArgs splits `ax get` arguments into positional arguments and the
+// -o/--output format. An empty format keeps the default output: a table for
+// lists and YAML for a single resource. Unknown flags are rejected here,
+// before any server connection, instead of being read as resource names.
+func parseGetArgs(args []string) (positional []string, format string, err error) {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "-o" || arg == "--output":
+			if i+1 >= len(args) {
+				return nil, "", fmt.Errorf("flag %s needs a value (json or yaml)", arg)
+			}
+			format = args[i+1]
+			i++
+		case strings.HasPrefix(arg, "--output="):
+			format = strings.TrimPrefix(arg, "--output=")
+		case strings.HasPrefix(arg, "-o="):
+			format = strings.TrimPrefix(arg, "-o=")
+		case strings.HasPrefix(arg, "-"):
+			return nil, "", fmt.Errorf("unknown flag %q for ax get (supported: -o json, -o yaml)", arg)
+		default:
+			positional = append(positional, arg)
+		}
+	}
+	format = strings.ToLower(format)
+	if format != "" && format != "json" && format != "yaml" {
+		return nil, "", fmt.Errorf("unsupported output format %q (supported: json, yaml)", format)
+	}
+	return positional, format, nil
+}
+
+// printResourceList writes resources as a JSON array or a YAML sequence, so
+// scripts can read full metadata, labels, UIDs, and conditions without
+// scraping the table. An empty list prints [] in both formats, never null.
+func printResourceList[T proto.Message](w io.Writer, format string, items []T) error {
+	if format == "yaml" {
+		if items == nil {
+			items = []T{}
+		}
+		return yaml.NewEncoder(w).Encode(items)
+	}
+	parts := make([]json.RawMessage, 0, len(items))
+	for _, item := range items {
+		data, err := protojson.Marshal(item)
+		if err != nil {
+			return err
+		}
+		parts = append(parts, data)
+	}
+	data, err := json.MarshalIndent(parts, "", "  ")
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(w, string(data))
+	return err
+}
+
+// printResource writes one resource in the requested format. The default,
+// and -o yaml, keep the existing YAML output.
+func printResource(w io.Writer, format string, item proto.Message) error {
+	if format == "json" {
+		data, err := protojson.MarshalOptions{Indent: "  "}.Marshal(item)
+		if err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(w, string(data))
+		return err
+	}
+	return yaml.NewEncoder(w).Encode(item)
+}
+
 func runGet(serverURL, atespace string, args []string) error {
+	args, format, err := parseGetArgs(args)
+	if err != nil {
+		return err
+	}
 	if len(args) == 0 {
 		return fmt.Errorf("specify resource to get (e.g. 'ax get tasks' or 'ax get task <name>')")
 	}
@@ -512,6 +589,10 @@ func runGet(serverURL, atespace string, args []string) error {
 			return fmt.Errorf("listing tasks: %w", err)
 		}
 
+		if format != "" {
+			return printResourceList(os.Stdout, format, tasks)
+		}
+
 		w := tabwriter.NewWriter(os.Stdout, 0, 8, 3, ' ', 0)
 		fmt.Fprintln(w, "NAME\tATESPACE\tSTATE\tACTOR\tAGE")
 		for _, t := range tasks {
@@ -527,7 +608,7 @@ func runGet(serverURL, atespace string, args []string) error {
 			return fmt.Errorf("getting task %q: %w", name, err)
 		}
 
-		return yaml.NewEncoder(os.Stdout).Encode(task)
+		return printResource(os.Stdout, format, task)
 	}
 
 	if (resource == "workspaces" || resource == "workspace") && len(args) == 1 {
@@ -537,6 +618,10 @@ func runGet(serverURL, atespace string, args []string) error {
 		})
 		if err != nil {
 			return fmt.Errorf("listing workspaces: %w", err)
+		}
+
+		if format != "" {
+			return printResourceList(os.Stdout, format, workspaces)
 		}
 
 		w := tabwriter.NewWriter(os.Stdout, 0, 8, 3, ' ', 0)
@@ -554,7 +639,7 @@ func runGet(serverURL, atespace string, args []string) error {
 			return fmt.Errorf("getting workspace %q: %w", name, err)
 		}
 
-		return yaml.NewEncoder(os.Stdout).Encode(ws)
+		return printResource(os.Stdout, format, ws)
 	}
 
 	if (resource == "gateways" || resource == "gateway") && len(args) == 1 {
@@ -564,6 +649,10 @@ func runGet(serverURL, atespace string, args []string) error {
 		})
 		if err != nil {
 			return fmt.Errorf("listing gateways: %w", err)
+		}
+
+		if format != "" {
+			return printResourceList(os.Stdout, format, gateways)
 		}
 
 		w := tabwriter.NewWriter(os.Stdout, 0, 8, 3, ' ', 0)
@@ -595,7 +684,7 @@ func runGet(serverURL, atespace string, args []string) error {
 			return fmt.Errorf("getting gateway %q: %w", name, err)
 		}
 
-		return yaml.NewEncoder(os.Stdout).Encode(gw)
+		return printResource(os.Stdout, format, gw)
 	}
 
 	if (resource == "models" || resource == "model") && len(args) == 1 {
@@ -605,6 +694,10 @@ func runGet(serverURL, atespace string, args []string) error {
 		})
 		if err != nil {
 			return fmt.Errorf("listing models: %w", err)
+		}
+
+		if format != "" {
+			return printResourceList(os.Stdout, format, models)
 		}
 
 		w := tabwriter.NewWriter(os.Stdout, 0, 8, 3, ' ', 0)
@@ -639,7 +732,7 @@ func runGet(serverURL, atespace string, args []string) error {
 			return fmt.Errorf("getting model %q: %w", name, err)
 		}
 
-		return yaml.NewEncoder(os.Stdout).Encode(m)
+		return printResource(os.Stdout, format, m)
 	}
 
 	return fmt.Errorf("unknown resource %q", resource)

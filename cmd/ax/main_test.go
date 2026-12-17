@@ -15,7 +15,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -522,6 +524,106 @@ func TestRunGetListsEveryPage(t *testing.T) {
 				t.Fatalf("expected header and %d resources, got %d rows", count, len(rows))
 			}
 		})
+	}
+}
+
+// TestParseGetArgs checks that -o/--output is parsed wherever it appears and
+// that unknown flags and formats fail instead of being read as resource names.
+func TestParseGetArgs(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		args       []string
+		wantPos    []string
+		wantFormat string
+		wantErr    string
+	}{
+		{name: "list default", args: []string{"tasks"}, wantPos: []string{"tasks"}},
+		{name: "list json", args: []string{"tasks", "-o", "json"}, wantPos: []string{"tasks"}, wantFormat: "json"},
+		{name: "flag first", args: []string{"-o", "yaml", "tasks"}, wantPos: []string{"tasks"}, wantFormat: "yaml"},
+		{name: "single json", args: []string{"task", "foo", "--output=json"}, wantPos: []string{"task", "foo"}, wantFormat: "json"},
+		{name: "short equals", args: []string{"models", "-o=yaml"}, wantPos: []string{"models"}, wantFormat: "yaml"},
+		{name: "unknown flag", args: []string{"tasks", "-A"}, wantErr: "unknown flag"},
+		{name: "missing value", args: []string{"tasks", "-o"}, wantErr: "needs a value"},
+		{name: "bad format", args: []string{"tasks", "-o", "wide"}, wantErr: "unsupported output format"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pos, format, err := parseGetArgs(tc.args)
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("parseGetArgs(%q) error = %v, want containing %q", tc.args, err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(pos, tc.wantPos) || format != tc.wantFormat {
+				t.Fatalf("parseGetArgs(%q) = %q, %q; want %q, %q", tc.args, pos, format, tc.wantPos, tc.wantFormat)
+			}
+		})
+	}
+}
+
+// TestPrintResourceList checks structured list output carries full metadata
+// in both formats, and that an empty list is [] rather than null.
+func TestPrintResourceList(t *testing.T) {
+	tasks := []*v1alpha1.Task{
+		{Metadata: &v1alpha1.ObjectMeta{Name: "one", Atespace: "default", Uid: "uid-1", Labels: map[string]string{"app": "demo"}}},
+		{Metadata: &v1alpha1.ObjectMeta{Name: "two", Atespace: "default"}},
+	}
+
+	var jsonOut bytes.Buffer
+	if err := printResourceList(&jsonOut, "json", tasks); err != nil {
+		t.Fatal(err)
+	}
+	var decoded []struct {
+		Metadata struct {
+			Name   string            `json:"name"`
+			Uid    string            `json:"uid"`
+			Labels map[string]string `json:"labels"`
+		} `json:"metadata"`
+	}
+	if err := json.Unmarshal(jsonOut.Bytes(), &decoded); err != nil {
+		t.Fatalf("expected JSON array, got %q: %v", jsonOut.String(), err)
+	}
+	if len(decoded) != 2 || decoded[0].Metadata.Name != "one" || decoded[0].Metadata.Uid != "uid-1" || decoded[0].Metadata.Labels["app"] != "demo" {
+		t.Fatalf("unexpected JSON list: %+v", decoded)
+	}
+
+	var yamlOut bytes.Buffer
+	if err := printResourceList(&yamlOut, "yaml", tasks); err != nil {
+		t.Fatal(err)
+	}
+	var yamlDecoded []struct {
+		Metadata struct {
+			Name string `yaml:"name"`
+			Uid  string `yaml:"uid"`
+		} `yaml:"metadata"`
+	}
+	if err := yaml.Unmarshal(yamlOut.Bytes(), &yamlDecoded); err != nil {
+		t.Fatalf("expected YAML sequence, got %q: %v", yamlOut.String(), err)
+	}
+	if len(yamlDecoded) != 2 || yamlDecoded[1].Metadata.Name != "two" {
+		t.Fatalf("unexpected YAML list: %+v", yamlDecoded)
+	}
+
+	for _, format := range []string{"json", "yaml"} {
+		var empty bytes.Buffer
+		if err := printResourceList(&empty, format, []*v1alpha1.Task(nil)); err != nil {
+			t.Fatal(err)
+		}
+		if strings.TrimSpace(empty.String()) != "[]" {
+			t.Fatalf("empty %s list = %q, want []", format, empty.String())
+		}
+	}
+}
+
+// TestRunGetRejectsBadOutputBeforeDialing checks a bad format fails fast,
+// without needing a reachable server.
+func TestRunGetRejectsBadOutputBeforeDialing(t *testing.T) {
+	err := runGet("127.0.0.1:1", "default", []string{"tasks", "-o", "wide"})
+	if err == nil || !strings.Contains(err.Error(), "unsupported output format") {
+		t.Fatalf("runGet error = %v, want unsupported output format", err)
 	}
 }
 
